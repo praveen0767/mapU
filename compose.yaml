@@ -1,0 +1,21 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: mapu-postgres-dev
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: mapu_dev
+      POSTGRES_USER: mapu_dev
+      POSTGRES_PASSWORD: ${MAPU_PG_PASSWORD:?set MAPU_PG_PASSWORD in .env.docker}
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - mapu_postgres_dev:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mapu_dev -d mapu_dev"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+volumes:
+  mapu_postgres_dev:

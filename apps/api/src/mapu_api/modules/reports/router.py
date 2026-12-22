@@ -1,0 +1,144 @@
+"""Audited read-only & XLSX export endpoints for Phase 4C reporting."""
+
+from datetime import date
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, Request
+from fastapi.responses import Response
+from sqlalchemy.orm import Session
+
+from mapu_api.core.database import get_db
+from mapu_api.core.errors import get_request_id
+from mapu_api.modules.access_control.dependencies import (
+    require_any_role,
+    require_permission,
+)
+from mapu_api.modules.access_control.policy import (
+    PERM_GEOGRAPHY_READ,
+    ROLE_ADMIN,
+    ROLE_RESEARCHER,
+)
+from mapu_api.modules.audit.service import record_audit_event
+from mapu_api.modules.identity.dependencies import AuthContext
+from mapu_api.modules.intelligence.router import _scope_booths, _validate_period
+from mapu_api.modules.reports.schemas import (
+    DriveIntegrationStatusOut,
+    ReportPreviewOut,
+    ReportRequest,
+)
+from mapu_api.modules.reports.service import (
+    assemble_constituency_report,
+    get_drive_integration_status,
+    to_report_preview,
+)
+from mapu_api.modules.reports.xlsx_generator import (
+    build_safe_filename,
+    generate_report_xlsx,
+)
+
+XLSX_MIME_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+router = APIRouter(prefix="/reports", tags=["Reports"])
+
+_auth_dependencies = [
+    Depends(require_permission(PERM_GEOGRAPHY_READ)),
+    Depends(require_any_role(ROLE_ADMIN, ROLE_RESEARCHER)),
+]
+
+
+@router.get(
+    "/drive-status",
+    response_model=DriveIntegrationStatusOut,
+    dependencies=_auth_dependencies,
+)
+def drive_status() -> DriveIntegrationStatusOut:
+    return get_drive_integration_status()
+
+
+@router.get(
+    "/preview",
+    response_model=ReportPreviewOut,
+    dependencies=_auth_dependencies,
+)
+def preview_report(
+    request: Request,
+    constituency_id: UUID | None = None,
+    booth_id: UUID | None = None,
+    survey_version_id: UUID | None = None,
+    period_start: date | None = None,
+    period_end: date | None = None,
+    auth: AuthContext = Depends(require_permission(PERM_GEOGRAPHY_READ)),
+    db: Session = Depends(get_db),
+) -> ReportPreviewOut:
+    _validate_period(period_start, period_end, "period")
+    allowed, scoped = _scope_booths(db, auth, constituency_id, booth_id)
+    assembled = assemble_constituency_report(
+        db,
+        authorized_booth_ids=allowed,
+        scoped_booth_ids=scoped,
+        constituency_id=constituency_id,
+        booth_id=booth_id,
+        survey_version_id=survey_version_id,
+        period_start=period_start,
+        period_end=period_end,
+    )
+    record_audit_event(
+        db,
+        actor_user_id=auth.user.id,
+        action="report.previewed",
+        target_type="constituency" if constituency_id else "scope",
+        target_id=constituency_id,
+        outcome="success",
+        request_id=get_request_id(request),
+    )
+    db.commit()
+    return to_report_preview(assembled)
+
+
+@router.post(
+    "/export.xlsx",
+    dependencies=_auth_dependencies,
+)
+def export_report_xlsx(
+    payload: ReportRequest,
+    request: Request,
+    auth: AuthContext = Depends(require_permission(PERM_GEOGRAPHY_READ)),
+    db: Session = Depends(get_db),
+) -> Response:
+    _validate_period(payload.period_start, payload.period_end, "period")
+    allowed, scoped = _scope_booths(db, auth, payload.constituency_id, payload.booth_id)
+    assembled = assemble_constituency_report(
+        db,
+        authorized_booth_ids=allowed,
+        scoped_booth_ids=scoped,
+        constituency_id=payload.constituency_id,
+        booth_id=payload.booth_id,
+        survey_version_id=payload.survey_version_id,
+        period_start=payload.period_start,
+        period_end=payload.period_end,
+    )
+    xlsx_bytes = generate_report_xlsx(assembled)
+    filename = build_safe_filename(
+        assembled.constituency_code, assembled.generated_at.strftime("%Y%m%d")
+    )
+
+    record_audit_event(
+        db,
+        actor_user_id=auth.user.id,
+        action="report.xlsx_exported",
+        target_type="constituency" if payload.constituency_id else "scope",
+        target_id=payload.constituency_id,
+        outcome="success",
+        request_id=get_request_id(request),
+    )
+    db.commit()
+
+    return Response(
+        content=xlsx_bytes,
+        media_type=XLSX_MIME_TYPE,
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "no-store",
+        },
+    )

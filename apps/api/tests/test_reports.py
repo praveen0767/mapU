@@ -1,0 +1,456 @@
+from datetime import UTC, datetime
+from io import BytesIO
+from uuid import uuid4
+
+import pytest
+from fastapi.testclient import TestClient
+from openpyxl import load_workbook
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from mapu_api.core.security import hash_password
+from mapu_api.modules.access_control.policy import (
+    ROLE_AUDITOR,
+    ROLE_COORDINATOR,
+    ROLE_FIELD_WORKER,
+    ROLE_RESEARCHER,
+)
+from mapu_api.modules.assignments.models import Assignment, HouseholdReference
+from mapu_api.modules.consent.models import ConsentVersion
+from mapu_api.modules.intelligence.schemas import (
+    BoothCoverage,
+    CommunityIssuesResponse,
+    HistoricalContextResponse,
+    InsightsResponse,
+    IssueCategoryCount,
+    MetricValue,
+    OperationalCoverageResponse,
+    QuestionIssueDistribution,
+    SuppressionMetadata,
+)
+from mapu_api.modules.organisation.models import (
+    AuditEvent,
+    Booth,
+    Constituency,
+    User,
+    UserGeographicScope,
+    UserRole,
+)
+from mapu_api.modules.questionnaires.models import Question, QuestionOption, SurveyVersion
+from mapu_api.modules.reports.schemas import DriveIntegrationStatusOut
+from mapu_api.modules.reports.service import WORKSHEET_NAMES, AssembledReport
+from mapu_api.modules.reports.xlsx_generator import (
+    build_safe_filename,
+    generate_report_xlsx,
+    sanitize_excel_cell,
+)
+from mapu_api.modules.surveys.models import Response, ResponseSelectedOption, Visit
+
+TEST_PASSWORD = "Synthetic!Password#2026"
+XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+def test_formula_injection_sanitization_and_safe_filename() -> None:
+    assert sanitize_excel_cell("=SUM(A1:A10)") == "'=SUM(A1:A10)"
+    assert sanitize_excel_cell("+cmd|' /C calc'!A0") == "'+cmd|' /C calc'!A0"
+    assert sanitize_excel_cell("-2+3") == "'-2+3"
+    assert sanitize_excel_cell("@SUM(1+1)") == "'@SUM(1+1)"
+    assert sanitize_excel_cell('  =HYPERLINK("x")') == '\'  =HYPERLINK("x")'
+    assert sanitize_excel_cell("Mandrem Booth 01") == "Mandrem Booth 01"
+    assert sanitize_excel_cell(42) == 42
+    assert (
+        build_safe_filename("AC 01 / Mandrem!", "20261220")
+        == "mapu-report-ac-01-mandrem-20261220.xlsx"
+    )
+
+
+def test_xlsx_generator_worksheets_suppression_zero_denom_and_formula_safety() -> None:
+    now = datetime(2026, 12, 20, 10, 0, tzinfo=UTC)
+    sup = SuppressionMetadata(
+        min_cell_size=10,
+        policy_version="provisional-min10-v1",
+        policy_status="provisional_pending_privacy_owner",
+        complementary_suppression=True,
+        suppressed_cell_count=2,
+    )
+    b_id = uuid4()
+    sv_id = uuid4()
+    q_id = uuid4()
+    report = AssembledReport(
+        constituency_code="SYN-01",
+        constituency_name="=EVIL_CONSTITUENCY()",
+        scope_label="SYN-01 — Synthetic",
+        period_start=None,
+        period_end=None,
+        generated_at=now,
+        booth_names_by_code={"B01": '+HYPERLINK("http://bad")'},
+        operational=OperationalCoverageResponse(
+            constituency_id=None,
+            period_start=None,
+            period_end=None,
+            summary_metrics=[
+                MetricValue(
+                    metric_id="booth_active_coverage",
+                    numerator=1,
+                    denominator=1,
+                    ratio=1.0,
+                    definition="Active booths / total booths",
+                    period_start=None,
+                    period_end=None,
+                    calculated_at=now,
+                ),
+                MetricValue(
+                    metric_id="visit_2_progress",
+                    numerator=0,
+                    denominator=0,
+                    ratio=None,
+                    definition="Submitted V2 / eligible V2",
+                    period_start=None,
+                    period_end=None,
+                    calculated_at=now,
+                ),
+                MetricValue(
+                    metric_id="pending_assignments",
+                    numerator=None,
+                    denominator=20,
+                    ratio=None,
+                    definition="Pending / assigned",
+                    period_start=None,
+                    period_end=None,
+                    calculated_at=now,
+                    suppressed=True,
+                    suppression_reason="below_minimum_cell_size",
+                ),
+            ],
+            items=[
+                BoothCoverage(
+                    booth_id=b_id,
+                    booth_code="B01",
+                    metrics=[
+                        MetricValue(
+                            metric_id="references_assigned_share",
+                            numerator=None,
+                            denominator=None,
+                            ratio=None,
+                            definition="Assigned / total",
+                            period_start=None,
+                            period_end=None,
+                            calculated_at=now,
+                            suppressed=True,
+                            suppression_reason="below_minimum_cell_size",
+                        )
+                    ],
+                )
+            ],
+            total_booths=1,
+            limit=100,
+            offset=0,
+            suppression=sup,
+        ),
+        community_issues=CommunityIssuesResponse(
+            constituency_id=None,
+            booth_id=None,
+            survey_version_id=sv_id,
+            period_start=None,
+            period_end=None,
+            calculated_at=now,
+            items=[
+                QuestionIssueDistribution(
+                    survey_version_id=sv_id,
+                    survey_code="SYN-Q",
+                    survey_version_number=1,
+                    survey_title="Synthetic",
+                    question_id=q_id,
+                    question_key="top_issue",
+                    prompt_text="@FormulaPrompt",
+                    question_type="single_choice",
+                    visit_stage="visit_1",
+                    total_responses=28,
+                    total_suppressed=False,
+                    categories=[
+                        IssueCategoryCount(
+                            category_code="roads",
+                            category_label="Roads",
+                            count=14,
+                            share=0.5,
+                            suppressed=False,
+                        ),
+                        IssueCategoryCount(
+                            category_code="water",
+                            category_label="Water",
+                            count=None,
+                            share=None,
+                            suppressed=True,
+                            suppression_reason="complementary_suppression",
+                        ),
+                        IssueCategoryCount(
+                            category_code="power",
+                            category_label="Power",
+                            count=None,
+                            share=None,
+                            suppressed=True,
+                            suppression_reason="below_minimum_cell_size",
+                        ),
+                    ],
+                )
+            ],
+            suppression=sup,
+        ),
+        insights=InsightsResponse(
+            constituency_id=None,
+            booth_id=None,
+            period_start=None,
+            period_end=None,
+            calculated_at=now,
+            items=[],
+            suppression=sup,
+        ),
+        historical_context=HistoricalContextResponse(constituency_id=None, booth_id=None),
+        drive_status=DriveIntegrationStatusOut(),
+    )
+
+    xlsx_bytes = generate_report_xlsx(report)
+    wb = load_workbook(BytesIO(xlsx_bytes))
+    assert wb.sheetnames == WORKSHEET_NAMES
+
+    # Formula injection neutralized on Booth Coverage & Community Issues
+    ws_booth = wb["Booth Coverage"]
+    assert ws_booth["B5"].value == '\'+HYPERLINK("http://bad")'
+    assert "Suppressed" in str(ws_booth["C5"].value)
+
+    ws_issues = wb["Community Issues"]
+    assert ws_issues["C5"].value == "'@FormulaPrompt"
+    assert ws_issues["E5"].value == 14
+    assert ws_issues["E6"].value == "Suppressed"
+    assert "complementary" in str(ws_issues["H6"].value)
+    assert "N=10" in str(ws_issues["H7"].value)
+
+    # Zero denominator handled cleanly on Survey Completion
+    ws_comp = wb["Survey Completion"]
+    assert ws_comp["D5"].value == "N/A (0 denominator)"
+
+    # Historical Context explicitly Unavailable
+    ws_hist = wb["Historical Context"]
+    assert ws_hist["B4"].value == "Unavailable"
+    assert ws_hist["B6"].value == "Unavailable"
+
+
+def _login(client: TestClient, email: str) -> str:
+    res = client.post("/api/v1/auth/login", json={"email": email, "password": TEST_PASSWORD})
+    assert res.status_code == 200, res.text
+    csrf = client.cookies.get("mapu_csrf")
+    assert csrf
+    return csrf
+
+
+def _seed_user(
+    db: Session, role: str, *, scoped_to: tuple[Constituency, Booth | None] | None = None
+) -> User:
+    user = User(
+        email=f"rep-{uuid4()}@example.invalid",
+        display_name=f"Synthetic {role}",
+        password_hash=hash_password(TEST_PASSWORD),
+        status="active",
+    )
+    db.add(user)
+    db.flush()
+    db.add(UserRole(user_id=user.id, role_code=role))
+    if scoped_to is not None:
+        c, b = scoped_to
+        db.add(
+            UserGeographicScope(user_id=user.id, constituency_id=c.id, booth_id=b.id if b else None)
+        )
+    db.flush()
+    return user
+
+
+@pytest.mark.integration
+def test_report_export_end_to_end_security_suppression_audit_and_determinism(
+    api_client: TestClient, db_session: Session
+) -> None:
+    now = datetime.now(UTC)
+    c1 = Constituency(code=f"REP-C1-{uuid4().hex[:5]}", name="Synthetic Area 1", status="active")
+    c2 = Constituency(code=f"REP-C2-{uuid4().hex[:5]}", name="Other Area", status="active")
+    db_session.add_all([c1, c2])
+    db_session.flush()
+    b1 = Booth(
+        constituency_id=c1.id, code="B01", display_name="Govt School Booth 1", status="active"
+    )
+    b2 = Booth(constituency_id=c2.id, code="B99", display_name="Other Booth", status="active")
+    db_session.add_all([b1, b2])
+    db_session.flush()
+
+    researcher = _seed_user(db_session, ROLE_RESEARCHER, scoped_to=(c1, b1))
+    survey = SurveyVersion(
+        code=f"REP-SV-{uuid4().hex[:5]}",
+        version_number=1,
+        title="Synthetic Pilot Survey",
+        status="published",
+        created_by=researcher.id,
+    )
+    consent = ConsentVersion(
+        version=uuid4().hex,
+        locale="en",
+        title="Synthetic consent",
+        notice_text="Synthetic only.",
+        content_hash="2" * 64,
+    )
+    db_session.add_all([survey, consent])
+    db_session.flush()
+
+    q = Question(
+        survey_version_id=survey.id,
+        question_key="priority_issue",
+        prompt_text="Top community issue?",
+        question_type="single_choice",
+        visit_stage="visit_1",
+        display_order=1,
+        is_required=True,
+    )
+    db_session.add(q)
+    db_session.flush()
+    opt_a = QuestionOption(
+        question_id=q.id, option_code="roads", option_label="Roads", display_order=1
+    )
+    opt_b = QuestionOption(
+        question_id=q.id, option_code="water", option_label="Water", display_order=2
+    )
+    opt_c = QuestionOption(
+        question_id=q.id, option_code="power", option_label="Power", display_order=3
+    )
+    db_session.add_all([opt_a, opt_b, opt_c])
+    db_session.flush()
+
+    secret_ref_codes: list[str] = []
+    for opt, count in ((opt_a, 13), (opt_b, 11), (opt_c, 2)):
+        for _ in range(count):
+            code = f"HH-{uuid4().hex[:10].upper()}"
+            secret_ref_codes.append(code)
+            ref = HouseholdReference(
+                booth_id=b1.id,
+                reference_code=code,
+                status="completed",
+                is_synthetic=True,
+                created_by=researcher.id,
+            )
+            db_session.add(ref)
+            db_session.flush()
+            a = Assignment(
+                household_reference_id=ref.id,
+                booth_id=b1.id,
+                field_worker_id=researcher.id,
+                assigned_by=researcher.id,
+                status="completed",
+                valid_from=now,
+            )
+            db_session.add(a)
+            db_session.flush()
+            v = Visit(
+                household_reference_id=ref.id,
+                assignment_id=a.id,
+                field_worker_id=researcher.id,
+                survey_version_id=survey.id,
+                consent_version_id=consent.id,
+                visit_number=1,
+                status="submitted",
+                consented_at=now,
+                started_at=now,
+                last_saved_at=now,
+                submitted_at=now,
+            )
+            db_session.add(v)
+            db_session.flush()
+            resp = Response(visit_id=v.id, question_id=q.id)
+            resp.selected_options.append(ResponseSelectedOption(option_id=opt.id))
+            db_session.add(resp)
+    db_session.commit()
+
+    csrf = _login(api_client, researcher.email)
+
+    # Drive status explicitly pending_configuration
+    ds = api_client.get("/api/v1/reports/drive-status")
+    assert ds.status_code == 200
+    assert ds.json()["configured"] is False
+    assert ds.json()["status"] == "pending_configuration"
+
+    # Invalid reporting period rejected
+    bad_period = api_client.post(
+        "/api/v1/reports/export.xlsx",
+        headers={"X-CSRF-Token": csrf},
+        json={
+            "constituency_id": str(c1.id),
+            "period_start": "2026-12-20",
+            "period_end": "2026-12-01",
+        },
+    )
+    assert bad_period.status_code == 422
+
+    # Out-of-scope booth rejected
+    oob = api_client.post(
+        "/api/v1/reports/export.xlsx",
+        headers={"X-CSRF-Token": csrf},
+        json={"booth_id": str(b2.id)},
+    )
+    assert oob.status_code == 403
+
+    # Export twice and confirm deterministic cell values
+    exp1 = api_client.post(
+        "/api/v1/reports/export.xlsx",
+        headers={"X-CSRF-Token": csrf},
+        json={"constituency_id": str(c1.id), "survey_version_id": str(survey.id)},
+    )
+    exp2 = api_client.post(
+        "/api/v1/reports/export.xlsx",
+        headers={"X-CSRF-Token": csrf},
+        json={"constituency_id": str(c1.id), "survey_version_id": str(survey.id)},
+    )
+    assert exp1.status_code == exp2.status_code == 200
+    assert exp1.headers["content-type"].startswith(XLSX_MIME)
+    assert 'attachment; filename="mapu-report-' in exp1.headers["content-disposition"]
+    assert exp1.headers["x-content-type-options"] == "nosniff"
+
+    wb1 = load_workbook(BytesIO(exp1.content))
+    wb2 = load_workbook(BytesIO(exp2.content))
+    assert wb1.sheetnames == WORKSHEET_NAMES
+    # Verify Community Issues suppression (power <10 primary, water complementary, roads=13)
+    ws_i1 = wb1["Community Issues"]
+    ws_i2 = wb2["Community Issues"]
+    assert ws_i1["E5"].value == ws_i2["E5"].value == 13
+    assert ws_i1["E6"].value == "Suppressed"
+    assert ws_i1["E7"].value == "Suppressed"
+
+    # Ensure zero household reference codes appear in any worksheet cell
+    all_text = " ".join(
+        str(cell.value)
+        for sheet in wb1.worksheets
+        for row in sheet.iter_rows()
+        for cell in row
+        if cell.value is not None
+    )
+    for ref_code in secret_ref_codes[:5]:
+        assert ref_code not in all_text
+
+    # Audit events recorded
+    events = list(
+        db_session.scalars(
+            select(AuditEvent).where(
+                AuditEvent.actor_user_id == researcher.id,
+                AuditEvent.action == "report.xlsx_exported",
+            )
+        )
+    )
+    assert len(events) == 2
+
+    # Unauthorised roles denied
+    for role in (ROLE_FIELD_WORKER, ROLE_COORDINATOR, ROLE_AUDITOR):
+        u = _seed_user(db_session, role, scoped_to=(c1, b1))
+        db_session.commit()
+        u_csrf = _login(api_client, u.email)
+        assert (
+            api_client.post(
+                "/api/v1/reports/export.xlsx",
+                headers={"X-CSRF-Token": u_csrf},
+                json={"constituency_id": str(c1.id)},
+            ).status_code
+            == 403
+        )

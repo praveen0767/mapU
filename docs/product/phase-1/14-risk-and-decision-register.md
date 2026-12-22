@@ -40,3 +40,19 @@ No approval is inferred. Status `PENDING` means an authorized person must record
 | BA-02 | Team capacity, vendor/tooling and operational support | Fund effort, security review, backups, monitoring and pilot | Sponsor/Budget Owner | P2 staffing / P5 launch | PENDING |
 
 Decision changes require date, named approver and rationale recorded in this table. Until then all recommended architecture choices remain proposals.
+
+## Consolidated owner decisions (evidence update, 2026-12-19)
+
+Source: project owner's explicit written authorization in this conversation. Owner states they hold Product, Technical, Data, Privacy, Budget, Product/Brand and Sponsor responsibilities. Legal name/identity not provided; external name/signature fields remain blank. Each approval is recorded separately; qualified counsel is excluded.
+
+| Decision | Recorded outcome | Evidence/status |
+|---|---|---|
+| Product vision, roadmap, one constituency/48 booths, five roles, 10–15 questions, two visits, coordinator-first workflow, aggregate dashboard, privacy baseline | APPROVED by project owner in Product Owner capacity | User-authored authorization, 2026-12-19; languages/offline/devices/reports remain open |
+| Architecture C: React/Vite, selectively reused modular Express, PostgreSQL/Drizzle, sessions/Argon2id/admin TOTP, Docker, Vitest/Playwright; no rewrite | APPROVED by project owner in Technical Owner capacity | User-authored authorization, 2026-12-19; only approved scope; no migration/cutover approval |
+| Preserve both SQLite databases; no merge/delete/row-count authority; provenance to be established | APPROVED by project owner in Data Owner capacity | User-authored authorization; preservation/backup work authorized |
+| Privacy-by-design restrictions described in mandate | APPROVED by project owner in Privacy Owner capacity | User-authored authorization; qualified legal review PENDING |
+| Local development/testing, no paid cloud spend | APPROVED by project owner in Budget Owner capacity | User-authored authorization; production spend PENDING |
+| Supplied logo and navy/gold/red identity | APPROVED by project owner in Product/Brand Owner capacity | User-authored authorization; logo file unchanged |
+| Overall five-phase product delivery direction | APPROVED by project owner as Sponsor | User-authored authorization; this is not Phase 2 authorization |
+
+Approval source: user-authored consolidated owner sign-off instruction dated 2026-12-19. No legal name, independent identity verification or signature is claimed. Sponsor direction does not waive counsel review. Phase 2 remains NOT AUTHORIZED pending the legal condition and formal gate.

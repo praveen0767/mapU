@@ -6,6 +6,8 @@ frontend/node_modules/
 # Build outputs
 backend/dist/
 frontend/dist/
+frontend/.next/
+frontend/out/
 
 # Environment
 .env
@@ -25,16 +27,26 @@ Thumbs.db
 
 # Local databases and restricted source material
 data/restricted/
+data/private_evidence/
 **/*.db
 **/*.db-shm
 **/*.db-wal
 **/*.sqlite
 **/*.sqlite3
 **/backups/
+*.dump
+*.sql
+.vercel/
+.next/
+**/__pycache__/
+*.pyc
 **/*.backup
 **/*.bak
 **/.env.*
 !.env.example
+!apps/api/.env.example
+!apps/api/.env.gappa.example
+!deploy/.env.deploy.example
 **/dist/
 **/coverage/
 *.tsbuildinfo

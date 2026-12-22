@@ -1,19 +1,18 @@
-# 06a — Backend module boundaries
+# 06a — Backend module boundaries (Python target proposal)
 
-| Module | Owns / services / controller | Depends on; authorization and failures |
+All modules are packages within one FastAPI process; no microservices. Status is proposed pending revised ADR-003 approval.
+
+| Module | Responsibilities / owned data | Authorization and dependencies |
 |---|---|---|
-| Authentication | sessions, credentials, MFA, revocation | users; rate limits, generic failures |
-| User Management | users, roles, status | Auth, Audit; Admin; conflict/last-admin guard |
-| Constituency | constituency records | policy; Admin write, scoped read |
-| Booth Management | booth registry/boundaries | Constituency; Admin write, scoped read |
-| Household Reference | random refs | Booth; Admin CRUD, assigned scoped read; no PII |
-| Assignment | effective assignment history | User, Reference; Admin assign; overlap/conflict |
-| Survey Management | version/question/options | Auth, Audit; Admin draft/publish; immutable published version |
-| Visit Management | lifecycle/consent/slot | Assignment, Survey, Response, Audit; Coordinator own scope; sequence/conflict |
-| Response Management | validated structured answers | Visit, Survey; Coordinator own draft; never general raw-read endpoint |
-| Aggregate Analytics | privacy-safe projections | Visit/Response read port; Admin/Researcher scoped; suppress small cells |
-| Export | export jobs/artifacts | Analytics, Audit; Admin; expiry/storage failure |
-| Audit | append-only metadata | all modules via narrow event port; Auditor scoped; storage failure blocks sensitive action |
-| System Administration | health/config/retention | Auth/Audit; Admin config, Auditor health; safe degraded state |
+| core/config/database/security | settings, SQLAlchemy session, cryptography interfaces | secret config fails closed; shared infrastructure only |
+| auth | password, activation, sessions, MFA | public login throttled; own session; audit port |
+| users/roles | account, role, permission policy | Admin writes; deny by default |
+| constituencies/booths | geography and approved provenance | Admin manage; scoped read |
+| household references | random refs, status, booth | Admin CRUD; assigned scope; no identity attributes |
+| assignments | effective assignment history | Admin create/end; scope policy |
+| audit | append-only metadata events | Auditor read-only; never secrets/respondent content |
+| health | health/readiness | sanitized dependency state |
+| surveys/visits/responses | Phase 3 domain boundaries only | Do not implement survey workflows in Phase 2 |
+| intelligence/reporting | approved aggregate data only, deterministic insights | Phase 4; Admin/Researcher scoped, suppression |
 
-Dependencies flow toward domain interfaces; no module imports another module's repositories. Cross-module work uses application services or narrow read ports; transaction boundary for visit+response is Visit module. Events are in-process/domain records initially, persisted transactionally; no message broker. Sensitive failures fail closed; audit event and business change should share transaction where feasible.
+Use routers → application services → repositories; SQLAlchemy models remain behind module repositories. Shared types/schemas are Pydantic request/response models; avoid circular imports. Transactions owned by service use-case. Legacy Express is a separate migration source, not a permanent peer backend. No direct DB access from frontend or unrestricted intelligence query to response tables.

@@ -1,0 +1,59 @@
+{
+  "generated_at": "2026-12-20T18:59:38.868664+00:00",
+  "datasets": {
+    "goa_assembly_constituencies": {
+      "file": "goa_assembly_constituencies.geojson",
+      "size_bytes": 47340,
+      "sha256": "6eed58bada420ab6ef1f1c6d571cfbf459b8b4d4b890bde589b968c51b2adbb0",
+      "feature_count": 40,
+      "mandrem_feature_id": "IN-GA-AC-1",
+      "mandrem_bbox": [
+        73.675382,
+        15.622527,
+        73.823621,
+        15.730098
+      ],
+      "geometry_verification_status": "provisional",
+      "verification_note": "Filtered from DataMeet India_AC.shp (WGS84). Mandrem AC-01 spatial extent matches North Goa / Pernem Tiracol-Morjim-Parcem geography; marked provisional pending official ECI/CEO Goa digital boundary shapefile.",
+      "source_files": {
+        "India_AC.shp": {
+          "url": "https://raw.githubusercontent.com/datameet/maps/master/assembly-constituencies/India_AC.shp",
+          "size_bytes": 6263460,
+          "sha256": "0e89b00a228b5500d0f7802492c615c34dcb67f72acaf6ec4a66575df0e31e70"
+        },
+        "India_AC.dbf": {
+          "url": "https://raw.githubusercontent.com/datameet/maps/master/assembly-constituencies/India_AC.dbf",
+          "size_bytes": 5721425,
+          "sha256": "687d2487d4aec89a7371bd06e2a7f9566dd2df1dd6e6d8289adc4a0501b2c1fd"
+        },
+        "India_AC.shx": {
+          "url": "https://raw.githubusercontent.com/datameet/maps/master/assembly-constituencies/India_AC.shx",
+          "size_bytes": 33556,
+          "sha256": "a3149ac8f825771df09a6a956a485059cbba7d28eabfdf35b8b02d41c6d88561"
+        },
+        "India_AC.prj": {
+          "url": "https://raw.githubusercontent.com/datameet/maps/master/assembly-constituencies/India_AC.prj",
+          "size_bytes": 143,
+          "sha256": "98aaf3d1c0ecadf1a424a4536de261c3daf4e373697cb86c40c43b989daf52eb"
+        },
+        "README.md": {
+          "url": "https://raw.githubusercontent.com/datameet/maps/master/assembly-constituencies/README.md",
+          "size_bytes": 890,
+          "sha256": "afcf717caf0f312a2737f548de0f4c3479efd7693e0908a54eaecd1841f7c3a4"
+        },
+        "LICENSE": {
+          "url": "https://raw.githubusercontent.com/datameet/maps/master/LICENSE",
+          "size_bytes": 1081,
+          "sha256": "069f132506169e4c7f2f9b44454a71d3b8ad0498508b46b7f7bcf9be67f807f3"
+        }
+      },
+      "excluded_non_constituency_polygons": 1
+    },
+    "mandrem_booths": {
+      "verified_booth_count": 48,
+      "coordinates_available": false,
+      "status": "coordinates_unavailable",
+      "note": "Official CEO Goa Draft Roll 2027 directory provides 48 verified polling station names and non-personal elector totals, but no official latitude/longitude coordinates. Zero fabricated pins created."
+    }
+  }
+}

@@ -1,10 +1,10 @@
-# ADR-003 — Backend framework strategy
+# ADR-003 — Python backend transition
 
-- Status: **Recommended, pending Technical Owner approval**
-- Context: The workspace contains a functioning Express 4 backend with routers, visit/analytics services, migration runner and API clients. The product needs stronger authorization boundaries and a relational production database; team experience is unknown.
-- Problem: Decide whether a full NestJS rewrite is justified now.
-- Decision: Recommend Architecture C: retain Express initially, establish explicit modules/service interfaces and test boundaries, and selectively reuse code only after privacy/security review. PostgreSQL adoption is a separate decision. Reassess NestJS only if the Technical Owner demonstrates team familiarity and measurable value that offsets rewrite cost.
-- Alternatives: A retain Express + SQLite; B replace Express with NestJS and adopt PostgreSQL; C modular Express + PostgreSQL evolution.
-- Consequences: Preserves route/UI integration and reduces framework transition risk; still requires schema/API/auth changes and disciplined module boundaries. Legacy API compatibility needs versioning/deprecation. No dual writes.
-- Risks: Express structure may resist boundaries; existing code may not be safe to reuse. Require endpoint authorization review, contract tests and migration plan.
-- Approval evidence: Technical Owner __________ Signature __________ Date __________ Decision __________
+- Status: **Proposed; owner approval required before implementation**
+- Context: Existing verified MVP uses Express/SQLite. Updated project direction specifies one Python backend while preserving React/Vite. Prior ADR recommended modular Express/PostgreSQL; this supersedes that recommendation only when the project owner explicitly accepts this revised ADR.
+- Problem: Select a single backend target and controlled transition.
+- Decision proposed: FastAPI + Python 3.12+, SQLAlchemy 2, Psycopg 3, Alembic, PostgreSQL, managed with `uv`; retain React/Vite. Express remains recoverable legacy until route parity, persistence, tests and cutover are verified. No dual-write or destructive deletion.
+- Alternatives: retain Express; hybrid Express/Postgres; full Python rewrite without staged parity. Python target centralizes API/business/data/analytics logic in one language; adds porting, operational and team-training cost.
+- Consequences: New Python packages and tests; all existing routes/payloads need mapping; frontend auth/API changes; migration/rollback risks; no legacy record import without separate Data Owner approval. Intelligence remains Phase 4.
+- Risks: team Python expertise unknown, larger migration surface, auth/session compatibility and behavioral drift. Mitigate with route inventory, contract tests, parity gates and preserved Express source.
+- Owner decision: APPROVED / REJECTED / CONDITIONAL / DEFERRED ______; approver name/authority ______; date ______; evidence ______; conditions ______. No approval recorded yet.

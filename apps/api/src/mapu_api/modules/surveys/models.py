@@ -1,0 +1,124 @@
+from datetime import datetime
+from decimal import Decimal
+from uuid import UUID, uuid4
+
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    Numeric,
+    String,
+    UniqueConstraint,
+    text,
+)
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from mapu_api.core.database import Base
+from mapu_api.modules.organisation.models import utc_now
+
+
+class Visit(Base):
+    __tablename__ = "visits"
+    __table_args__ = (
+        UniqueConstraint("household_reference_id", "visit_number", name="uq_visits_ref_number"),
+        CheckConstraint("visit_number IN (1, 2)", name="ck_visits_number"),
+        CheckConstraint("status IN ('draft', 'submitted')", name="ck_visits_status"),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    household_reference_id: Mapped[UUID] = mapped_column(
+        ForeignKey("household_references.id", ondelete="RESTRICT"), index=True
+    )
+    assignment_id: Mapped[UUID] = mapped_column(
+        ForeignKey("assignments.id", ondelete="RESTRICT"), index=True
+    )
+    field_worker_id: Mapped[UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="RESTRICT"), index=True
+    )
+    survey_version_id: Mapped[UUID] = mapped_column(
+        ForeignKey("survey_versions.id", ondelete="RESTRICT")
+    )
+    consent_version_id: Mapped[UUID] = mapped_column(
+        ForeignKey("consent_versions.id", ondelete="RESTRICT")
+    )
+    visit_number: Mapped[int] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(String(24), default="draft")
+    version_lock: Mapped[int] = mapped_column(Integer, default=1)
+    consented_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    last_saved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    idempotency_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
+
+    responses: Mapped[list["Response"]] = relationship(
+        back_populates="visit", cascade="all, delete-orphan", lazy="raise"
+    )
+
+
+Index(
+    "uq_visits_idempotency",
+    Visit.field_worker_id,
+    Visit.idempotency_key,
+    unique=True,
+    postgresql_where=text("idempotency_key IS NOT NULL"),
+)
+Index("ix_visits_worker_submitted", Visit.field_worker_id, Visit.submitted_at)
+
+
+class Response(Base):
+    __tablename__ = "responses"
+    __table_args__ = (
+        UniqueConstraint("visit_id", "question_id", name="uq_responses_visit_question"),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    visit_id: Mapped[UUID] = mapped_column(ForeignKey("visits.id", ondelete="CASCADE"), index=True)
+    question_id: Mapped[UUID] = mapped_column(ForeignKey("questions.id", ondelete="RESTRICT"))
+    yes_no_value: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    numeric_value: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
+    text_value: Mapped[str | None] = mapped_column(String(2000), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, onupdate=utc_now
+    )
+
+    visit: Mapped[Visit] = relationship(back_populates="responses", lazy="raise")
+    selected_options: Mapped[list["ResponseSelectedOption"]] = relationship(
+        back_populates="response", cascade="all, delete-orphan", lazy="raise"
+    )
+
+
+class ResponseSelectedOption(Base):
+    __tablename__ = "response_selected_options"
+
+    response_id: Mapped[UUID] = mapped_column(
+        ForeignKey("responses.id", ondelete="CASCADE"), primary_key=True
+    )
+    option_id: Mapped[UUID] = mapped_column(
+        ForeignKey("question_options.id", ondelete="RESTRICT"), primary_key=True
+    )
+
+    response: Mapped[Response] = relationship(back_populates="selected_options", lazy="raise")
+
+
+class VisitEvidencePhoto(Base):
+    """Optional non-personal issue photo evidence attached to a field visit."""
+
+    __tablename__ = "visit_evidence_photos"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    visit_id: Mapped[UUID] = mapped_column(ForeignKey("visits.id", ondelete="CASCADE"), index=True)
+    uploaded_by: Mapped[UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="RESTRICT"), index=True
+    )
+    purpose_acknowledged: Mapped[bool] = mapped_column(Boolean, default=True)
+    original_filename: Mapped[str] = mapped_column(String(255))
+    stored_filename: Mapped[str] = mapped_column(String(128), unique=True)
+    mime_type: Mapped[str] = mapped_column(String(64))
+    file_size_bytes: Mapped[int] = mapped_column(Integer)
+    sha256: Mapped[str] = mapped_column(String(64))
+    exif_stripped: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)

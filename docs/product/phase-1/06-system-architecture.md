@@ -1,32 +1,26 @@
-# 06 — System architecture
+# 06 — System architecture (revised proposal)
 
-**Recommended architecture C, pending Technical Owner approval:** retain React/Vite; selectively reuse the Express backend while introducing modular boundaries and PostgreSQL through controlled migration. NestJS remains an alternative, not a default. See comparison in [MVP audit](16-existing-mvp-audit.md) and [ADR-003](13-architecture-decisions/ADR-003-backend-stack.md). No component is silently replaced.
+**Revised target proposed:** React/Vite/TypeScript frontend + one Python FastAPI backend + PostgreSQL. **Status: pending explicit owner approval of revised ADR-003; no implementation authorization is implied.** This supersedes the earlier hybrid Express recommendation only if approved. Full Phase 2 remains subject to its authorization gate.
 
-| Layer | Direction | Evidence / qualification |
+| Layer | Proposed technology | Rationale / status |
 |---|---|---|
-| Frontend | React + Vite + TypeScript, Router; reuse after privacy/accessibility review | Existing pages, layout, client, auth context present |
-| UI/data | Retain Tailwind; introduce Query/forms tooling only if approved | Current Tailwind/slate/blue style is not compliant brand system |
-| Backend | Express modular monolith, typed services and scoped policies | Existing routers/services are reusable candidates, not security-verified |
-| API | Versioned REST/OpenAPI adapter | Current `/api` routes have clients; preserve compatible contracts where safe |
-| Database | PostgreSQL target, separate approval | SQLite current state has two divergent files; no migration until provenance/backup decision |
-| Migrations | Reviewed SQL; ORM choice (Drizzle) requires team approval | Versioned migrations only after backup/restore and rollback plan |
-| Authentication | Server session, secure HttpOnly cookies, CSRF, MFA target | Replaces JWT in localStorage; requires UI/API change |
-| GIS | Leaflet/GeoJSON only if official booth boundaries justify | Currently areas, no verified booth geometry |
-| Hosting | AWS ECS/RDS/S3 Mumbai proposal | Budget, counsel and owner approval required |
-
-NestJS alternative provides conventions/guards but a full rewrite increases effort and API regression risk; no evidence demonstrates current team needs it. SQLite is simple for local development but two DB files, file-level write constraints and existing data/PII mean production readiness requires decision and validation. Do not dual-write. Preserve current DBs read-only after authorized cutover until disposition.
+| Frontend | Existing React + Vite + TypeScript, Tailwind, Router | Preserve current UI and port API integration incrementally |
+| Backend | Python 3.12+, FastAPI, Uvicorn, Pydantic v2/settings | One authoritative Python backend; Express is temporary legacy only until route parity verified |
+| Persistence | PostgreSQL, SQLAlchemy 2, Psycopg 3, Alembic | Relational transactions and explicit migrations; no SQLite import absent signed data permission |
+| Security | pwdlib Argon2id, DB-backed sessions, HttpOnly cookies, CSRF, TOTP | Key management and legal/policy approvals required |
+| Quality | pytest, HTTPX/TestClient, Ruff, Mypy/Pyright, Playwright | Python API/security coverage plus frontend E2E |
+| Analytics | PostgreSQL aggregates + Python deterministic services; optional Polars only if needed | Phase 4; no real survey analytics in Phase 2 |
+| Environment | uv/pyproject/uv.lock; Docker local | Docker engine availability must be verified; no paid cloud |
 
 ```mermaid
 flowchart LR
- C[Mobile browser] --> W[React/Vite]
- W -->|HTTPS session + CSRF| A[Express modular API]
- A --> IAM[Identity and policy]
- A --> SUR[Survey and visit]
- A --> OPS[Booth, reference, assignment]
- A --> ANA[Aggregate analytics/export]
- A --> DB[(PostgreSQL target)]
- ANA --> S3[(Private expiring reports)]
- A --> OBS[Audit + telemetry]
+ B[Browser: React/Vite] -->|HTTPS session + CSRF| F[FastAPI modular monolith]
+ F --> ID[Auth and policy]
+ F --> OPS[Geography, references, assignments]
+ F --> AUD[Audit and health]
+ F --> DB[(PostgreSQL)]
+ F -. Phase 4 aggregate read ports .-> INT[Python Intelligence domain]
+ E[Legacy Express] -. temporary, no dual-write .-> MIG[Parity and retirement gate]
 ```
 
-Submission flow: authenticate/MFA → authorize assignment → verify consent, slot and version → validate answers/options → transaction lock + unique constraint → persist responses and state atomically → audit → return receipt. Local uses synthetic data; staging synthetic/de-identified; production isolated secrets/private DB. Proposed deployment: static web delivery → TLS ingress → Express service → private PostgreSQL; private object storage for reports; telemetry redacted. Environments and cost await approval.
+Migration is incremental: inventory current `/api` endpoints and service rules; specify Python equivalents and compatibility; implement/verify parity; switch frontend only after tests; retire Express only after explicit review. Never run both as competing authorities or dual-write. Preserve existing React and Express source until parity/rollback approved. Keep operational aggregate access separate from individual responses. PostGIS only if approved booth geometries and spatial queries justify it. No Redis/Kafka/microservices.

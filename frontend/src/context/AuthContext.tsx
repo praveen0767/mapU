@@ -1,61 +1,76 @@
-import React, { createContext, useContext, useEffect, useState } from 'react';
-import { apiRequest, getStoredToken, setStoredToken } from '../api/client';
-import type { AuthUser } from '../types';
+'use client';
+
+import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import { apiRequest } from '../api/client';
+import type { LoginResponse, Principal, SessionOut } from '../types';
 
 interface AuthContextValue {
-  user: AuthUser | null;
+  user: Principal | null;
+  mfaRequired: boolean;
   loading: boolean;
-  login: (email: string, password: string) => Promise<AuthUser>;
+  login: (email: string, password: string) => Promise<LoginResponse>;
+  verifyMfa: (code: string) => Promise<Principal>;
   logout: () => Promise<void>;
+  refreshSession: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
-  const [user, setUser] = useState<AuthUser | null>(null);
+  const [user, setUser] = useState<Principal | null>(null);
+  const [mfaRequired, setMfaRequired] = useState(false);
   const [loading, setLoading] = useState(true);
 
-  useEffect(() => {
-    const token = getStoredToken();
-    if (!token) {
-      setLoading(false);
-      return;
+  const refreshSession = useCallback(async () => {
+    try {
+      const sess = await apiRequest<SessionOut>('/auth/session');
+      setUser(sess.user);
+      setMfaRequired(!sess.mfa_verified);
+    } catch {
+      setUser(null);
+      setMfaRequired(false);
     }
-
-    apiRequest<{ user: AuthUser }>('/auth/me')
-      .then((res) => setUser(res.user))
-      .catch(() => {
-        setStoredToken(null);
-        setUser(null);
-      })
-      .finally(() => setLoading(false));
   }, []);
 
-  const login = async (email: string, password: string) => {
-    const res = await apiRequest<{ token: string; user: AuthUser }>('/auth/login', {
+  useEffect(() => {
+    refreshSession().finally(() => setLoading(false));
+  }, [refreshSession]);
+
+  const login = async (email: string, password: string): Promise<LoginResponse> => {
+    const res = await apiRequest<LoginResponse>('/auth/login', {
       method: 'POST',
       body: JSON.stringify({ email, password }),
     });
-    setStoredToken(res.token);
     setUser(res.user);
+    setMfaRequired(res.mfa_required);
+    return res;
+  };
+
+  const verifyMfa = async (code: string): Promise<Principal> => {
+    const res = await apiRequest<SessionOut>('/auth/mfa', {
+      method: 'POST',
+      body: JSON.stringify({ code }),
+    });
+    setUser(res.user);
+    setMfaRequired(false);
     return res.user;
   };
 
   const logout = async () => {
     try {
-      if (getStoredToken()) {
-        await apiRequest('/auth/logout', { method: 'POST' });
-      }
+      await apiRequest('/auth/logout', { method: 'POST' });
     } catch {
-      // ignore network errors during logout
+      // ignore errors during logout
     } finally {
-      setStoredToken(null);
       setUser(null);
+      setMfaRequired(false);
     }
   };
 
   return (
-    <AuthContext.Provider value={{ user, loading, login, logout }}>
+    <AuthContext.Provider
+      value={{ user, mfaRequired, loading, login, verifyMfa, logout, refreshSession }}
+    >
       {children}
     </AuthContext.Provider>
   );

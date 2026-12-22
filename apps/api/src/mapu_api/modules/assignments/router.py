@@ -1,0 +1,509 @@
+from datetime import date
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, Header, Query, Request
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from mapu_api.core.database import get_db
+from mapu_api.core.errors import AppError, get_request_id
+from mapu_api.modules.access_control.dependencies import (
+    assert_booth_in_scope,
+    get_authorized_booth_ids,
+    require_permission,
+)
+from mapu_api.modules.access_control.policy import (
+    PERM_ASSIGNMENTS_MANAGE,
+    PERM_ASSIGNMENTS_READ_OWN,
+    PERM_REFERENCES_MANAGE,
+    PERM_REFERENCES_READ,
+    PERM_VISITS_WRITE_OWN,
+    ROLE_ADMIN,
+    ROLE_FIELD_WORKER,
+)
+from mapu_api.modules.assignments.models import Assignment, HouseholdReference
+from mapu_api.modules.assignments.planner_schemas import (
+    DailyAssignmentCreateRequest,
+    DailyAssignmentOut,
+    DailyAssignmentUpdateRequest,
+    DailyPlannerViewOut,
+)
+from mapu_api.modules.assignments.planner_service import (
+    accept_surveyor_daily_assignment,
+    cancel_daily_assignment,
+    create_daily_assignment,
+    get_daily_planner_view,
+    list_surveyor_daily_assignments,
+    start_surveyor_daily_assignment,
+    update_daily_assignment,
+)
+from mapu_api.modules.assignments.schemas import (
+    AssignmentCreateRequest,
+    AssignmentOut,
+    AssignmentReassignRequest,
+    BoothElectorListOut,
+    ElectorAvailabilityUpdateRequest,
+    HouseholdReferenceOut,
+    ReferenceBatchCreateRequest,
+    ReferenceUpdateRequest,
+    StartInterviewRequest,
+    SurveyorBoothSummaryOut,
+    SurveyorDashboardOut,
+)
+from mapu_api.modules.assignments.service import (
+    create_assignment,
+    create_household_references,
+    enrich_assignments,
+    get_surveyor_dashboard,
+    list_booth_electors,
+    list_surveyor_booths,
+    reassign_work,
+    start_anonymous_booth_interview,
+    update_elector_availability,
+)
+from mapu_api.modules.audit.service import record_audit_event
+from mapu_api.modules.identity.dependencies import AuthContext, get_current_auth
+from mapu_api.modules.organisation.models import Booth, User, UserGeographicScope, UserRole
+
+router = APIRouter(tags=["References & Assignments"])
+
+
+@router.get("/references", response_model=list[HouseholdReferenceOut])
+def list_references(
+    booth_id: UUID | None = Query(default=None),
+    status: str | None = Query(default=None),
+    limit: int = Query(default=25, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    auth: AuthContext = Depends(require_permission(PERM_REFERENCES_READ)),
+    db: Session = Depends(get_db),
+) -> list[HouseholdReferenceOut]:
+    stmt = select(HouseholdReference).order_by(HouseholdReference.created_at.desc())
+    if ROLE_ADMIN not in auth.roles:
+        allowed_booths = get_authorized_booth_ids(db, auth)
+        if not allowed_booths:
+            return []
+        stmt = stmt.where(HouseholdReference.booth_id.in_(allowed_booths))
+    if booth_id is not None:
+        if ROLE_ADMIN not in auth.roles:
+            assert_booth_in_scope(db, auth, booth_id)
+        stmt = stmt.where(HouseholdReference.booth_id == booth_id)
+    if status:
+        stmt = stmt.where(HouseholdReference.status == status)
+    rows = list(db.scalars(stmt.offset(offset).limit(limit)))
+    return [HouseholdReferenceOut.model_validate(r) for r in rows]
+
+
+@router.post("/references", response_model=list[HouseholdReferenceOut], status_code=201)
+def generate_references(
+    payload: ReferenceBatchCreateRequest,
+    request: Request,
+    auth: AuthContext = Depends(require_permission(PERM_REFERENCES_MANAGE)),
+    db: Session = Depends(get_db),
+) -> list[HouseholdReferenceOut]:
+    if ROLE_ADMIN not in auth.roles:
+        assert_booth_in_scope(db, auth, payload.booth_id)
+    created = create_household_references(
+        db,
+        actor_user_id=auth.user.id,
+        booth_id=payload.booth_id,
+        count=payload.count,
+        is_synthetic=payload.is_synthetic,
+        request_id=get_request_id(request),
+    )
+    return [HouseholdReferenceOut.model_validate(r) for r in created]
+
+
+@router.patch("/references/{ref_id}", response_model=HouseholdReferenceOut)
+def update_reference(
+    ref_id: UUID,
+    payload: ReferenceUpdateRequest,
+    request: Request,
+    auth: AuthContext = Depends(require_permission(PERM_REFERENCES_MANAGE)),
+    db: Session = Depends(get_db),
+) -> HouseholdReferenceOut:
+    ref = db.get(HouseholdReference, ref_id)
+    if ref is None:
+        raise AppError(404, "REFERENCE_NOT_FOUND", "Household reference not found.")
+    if ROLE_ADMIN not in auth.roles:
+        assert_booth_in_scope(db, auth, ref.booth_id)
+    if ref.status not in ("available", "inactive"):
+        raise AppError(
+            409,
+            "REFERENCE_STATE_LOCKED",
+            f"Cannot change reference in '{ref.status}' state.",
+        )
+    ref.status = payload.status
+    record_audit_event(
+        db,
+        actor_user_id=auth.user.id,
+        action="reference.updated",
+        target_type="household_reference",
+        target_id=ref.id,
+        outcome="success",
+        request_id=get_request_id(request),
+    )
+    db.commit()
+    db.refresh(ref)
+    return HouseholdReferenceOut.model_validate(ref)
+
+
+@router.get("/assignments", response_model=list[AssignmentOut])
+def list_scoped_assignments(
+    booth_id: UUID | None = Query(default=None),
+    status: str | None = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    auth: AuthContext = Depends(require_permission(PERM_ASSIGNMENTS_MANAGE)),
+    db: Session = Depends(get_db),
+) -> list[AssignmentOut]:
+    stmt = select(Assignment).order_by(Assignment.created_at.desc())
+    if ROLE_ADMIN not in auth.roles:
+        allowed_booths = get_authorized_booth_ids(db, auth)
+        if not allowed_booths:
+            return []
+        stmt = stmt.where(Assignment.booth_id.in_(allowed_booths))
+    if booth_id is not None:
+        if ROLE_ADMIN not in auth.roles:
+            assert_booth_in_scope(db, auth, booth_id)
+        stmt = stmt.where(Assignment.booth_id == booth_id)
+    if status:
+        stmt = stmt.where(Assignment.status == status)
+    rows = list(db.scalars(stmt.offset(offset).limit(limit)))
+    return [AssignmentOut(**item) for item in enrich_assignments(db, rows)]
+
+
+@router.get("/me/assignments", response_model=list[AssignmentOut])
+def list_my_assignments(
+    booth_id: UUID | None = Query(default=None),
+    auth: AuthContext = Depends(require_permission(PERM_ASSIGNMENTS_READ_OWN)),
+    db: Session = Depends(get_db),
+) -> list[AssignmentOut]:
+    allowed_booths = get_authorized_booth_ids(db, auth)
+    if not allowed_booths:
+        return []
+    stmt = (
+        select(Assignment)
+        .where(
+            Assignment.field_worker_id == auth.user.id,
+            Assignment.booth_id.in_(allowed_booths),
+            Assignment.status != "reassigned",
+        )
+        .order_by(Assignment.created_at.desc())
+    )
+    if booth_id is not None:
+        if booth_id not in allowed_booths:
+            return []
+        stmt = stmt.where(Assignment.booth_id == booth_id)
+    rows = list(db.scalars(stmt))
+    return [AssignmentOut(**item) for item in enrich_assignments(db, rows)]
+
+
+@router.get("/me/booths", response_model=list[SurveyorBoothSummaryOut])
+def get_my_booths(
+    auth: AuthContext = Depends(require_permission(PERM_ASSIGNMENTS_READ_OWN)),
+    db: Session = Depends(get_db),
+) -> list[SurveyorBoothSummaryOut]:
+    allowed_booths = get_authorized_booth_ids(db, auth)
+    items = list_surveyor_booths(
+        db,
+        field_worker_id=auth.user.id,
+        authorized_booths=allowed_booths,
+    )
+    return [SurveyorBoothSummaryOut(**item) for item in items]
+
+
+@router.get("/me/dashboard", response_model=SurveyorDashboardOut)
+def get_my_dashboard(
+    auth: AuthContext = Depends(require_permission(PERM_ASSIGNMENTS_READ_OWN)),
+    db: Session = Depends(get_db),
+) -> SurveyorDashboardOut:
+    allowed_booths = get_authorized_booth_ids(db, auth)
+    data = get_surveyor_dashboard(
+        db,
+        field_worker_id=auth.user.id,
+        authorized_booths=allowed_booths,
+    )
+    return SurveyorDashboardOut(**data)
+
+
+@router.post("/me/interviews", response_model=AssignmentOut, status_code=201)
+def start_my_booth_interview(
+    payload: StartInterviewRequest,
+    request: Request,
+    auth: AuthContext = Depends(require_permission(PERM_VISITS_WRITE_OWN)),
+    db: Session = Depends(get_db),
+) -> AssignmentOut:
+    allowed_booths = get_authorized_booth_ids(db, auth)
+    item = start_anonymous_booth_interview(
+        db,
+        field_worker_id=auth.user.id,
+        authorized_booths=allowed_booths,
+        booth_id=payload.booth_id,
+        elector_id=payload.elector_id,
+        is_synthetic=payload.is_synthetic,
+        request_id=get_request_id(request),
+    )
+    return AssignmentOut(**item)
+
+
+@router.get("/booths/{booth_id}/electors", response_model=BoothElectorListOut)
+def get_booth_electors(
+    booth_id: UUID,
+    q: str | None = Query(default=None, max_length=120),
+    status: str | None = Query(default=None, max_length=40),
+    limit: int = Query(default=50, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    auth: AuthContext = Depends(get_current_auth),
+    db: Session = Depends(get_db),
+) -> BoothElectorListOut:
+    if ROLE_ADMIN not in auth.roles:
+        assert_booth_in_scope(db, auth, booth_id)
+    data = list_booth_electors(
+        db,
+        booth_id=booth_id,
+        search=q,
+        status_filter=status,
+        limit=limit,
+        offset=offset,
+    )
+    return BoothElectorListOut(**data)
+
+
+@router.patch("/booths/{booth_id}/electors/{elector_id}/availability")
+def patch_booth_elector_availability(
+    booth_id: UUID,
+    elector_id: UUID,
+    payload: ElectorAvailabilityUpdateRequest,
+    request: Request,
+    auth: AuthContext = Depends(get_current_auth),
+    db: Session = Depends(get_db),
+) -> dict:
+    if ROLE_ADMIN not in auth.roles:
+        if ROLE_FIELD_WORKER not in auth.roles and "COORDINATOR" not in auth.roles:
+            raise AppError(403, "FORBIDDEN", "Not authorised to update elector availability.")
+        assert_booth_in_scope(db, auth, booth_id)
+    return update_elector_availability(
+        db,
+        actor_user_id=auth.user.id,
+        booth_id=booth_id,
+        elector_id=elector_id,
+        availability_status=payload.availability_status,
+        request_id=get_request_id(request),
+    )
+
+
+@router.post("/assignments", response_model=AssignmentOut, status_code=201)
+def assign_reference(
+    payload: AssignmentCreateRequest,
+    request: Request,
+    auth: AuthContext = Depends(require_permission(PERM_ASSIGNMENTS_MANAGE)),
+    db: Session = Depends(get_db),
+) -> AssignmentOut:
+    ref = db.get(HouseholdReference, payload.household_reference_id)
+    if ref is None:
+        raise AppError(404, "REFERENCE_NOT_FOUND", "Household reference not found.")
+    if ROLE_ADMIN not in auth.roles:
+        assert_booth_in_scope(db, auth, ref.booth_id)
+    assignment = create_assignment(
+        db,
+        actor_user_id=auth.user.id,
+        household_reference_id=payload.household_reference_id,
+        field_worker_id=payload.field_worker_id,
+        request_id=get_request_id(request),
+    )
+    return AssignmentOut(**enrich_assignments(db, [assignment])[0])
+
+
+@router.post("/assignments/{assignment_id}/reassign", response_model=AssignmentOut)
+def reassign_assignment(
+    assignment_id: UUID,
+    payload: AssignmentReassignRequest,
+    request: Request,
+    auth: AuthContext = Depends(require_permission(PERM_ASSIGNMENTS_MANAGE)),
+    db: Session = Depends(get_db),
+) -> AssignmentOut:
+    existing = db.get(Assignment, assignment_id)
+    if existing is None:
+        raise AppError(404, "ASSIGNMENT_NOT_FOUND", "Assignment not found.")
+    if ROLE_ADMIN not in auth.roles:
+        assert_booth_in_scope(db, auth, existing.booth_id)
+    new_assignment = reassign_work(
+        db,
+        actor_user_id=auth.user.id,
+        assignment_id=assignment_id,
+        new_field_worker_id=payload.new_field_worker_id,
+        request_id=get_request_id(request),
+    )
+    return AssignmentOut(**enrich_assignments(db, [new_assignment])[0])
+
+
+@router.get("/assignments/field-workers")
+def list_scoped_field_workers(
+    booth_id: UUID | None = Query(default=None),
+    auth: AuthContext = Depends(require_permission(PERM_ASSIGNMENTS_MANAGE)),
+    db: Session = Depends(get_db),
+) -> list[dict[str, str]]:
+    if ROLE_ADMIN not in auth.roles:
+        allowed_booths = get_authorized_booth_ids(db, auth)
+        if not allowed_booths:
+            return []
+        if booth_id is not None:
+            assert_booth_in_scope(db, auth, booth_id)
+            target_booths = {booth_id}
+        else:
+            target_booths = allowed_booths
+    else:
+        if booth_id is not None:
+            target_booths = {booth_id}
+        else:
+            target_booths = set(db.scalars(select(Booth.id)))
+
+    if not target_booths:
+        return []
+
+    constituency_ids = set(
+        db.scalars(select(Booth.constituency_id).where(Booth.id.in_(target_booths)))
+    )
+    worker_ids = set(
+        db.scalars(
+            select(User.id)
+            .join(UserRole, UserRole.user_id == User.id)
+            .join(UserGeographicScope, UserGeographicScope.user_id == User.id)
+            .where(
+                User.status == "active",
+                UserRole.role_code == ROLE_FIELD_WORKER,
+                UserRole.revoked_at.is_(None),
+                (UserGeographicScope.booth_id.in_(target_booths))
+                | (
+                    UserGeographicScope.booth_id.is_(None)
+                    & UserGeographicScope.constituency_id.in_(constituency_ids)
+                ),
+            )
+        )
+    )
+    if not worker_ids:
+        return []
+    workers = list(
+        db.scalars(select(User).where(User.id.in_(worker_ids)).order_by(User.display_name))
+    )
+    return [
+        {
+            "id": str(w.id),
+            "display_name": w.display_name,
+            "email": w.email or w.username or w.display_name,
+        }
+        for w in workers
+    ]
+
+
+@router.get("/assignments/daily", response_model=DailyPlannerViewOut)
+def get_daily_planner(
+    assignment_date: date | None = Query(default=None),
+    auth: AuthContext = Depends(require_permission(PERM_ASSIGNMENTS_MANAGE)),
+    db: Session = Depends(get_db),
+) -> DailyPlannerViewOut:
+    allowed_booths = get_authorized_booth_ids(db, auth)
+    return get_daily_planner_view(
+        db,
+        target_date=assignment_date,
+        authorized_booth_ids=allowed_booths,
+        is_admin=ROLE_ADMIN in auth.roles,
+    )
+
+
+@router.post("/assignments/daily", response_model=DailyAssignmentOut, status_code=201)
+def create_daily_planner_assignment(
+    payload: DailyAssignmentCreateRequest,
+    request: Request,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    auth: AuthContext = Depends(require_permission(PERM_ASSIGNMENTS_MANAGE)),
+    db: Session = Depends(get_db),
+) -> DailyAssignmentOut:
+    if ROLE_ADMIN not in auth.roles:
+        assert_booth_in_scope(db, auth, payload.booth_id)
+    return create_daily_assignment(
+        db,
+        payload=payload,
+        actor_user_id=auth.user.id,
+        idempotency_key=idempotency_key,
+        request_id=get_request_id(request),
+    )
+
+
+@router.patch("/assignments/daily/{daily_id}", response_model=DailyAssignmentOut)
+def edit_daily_planner_assignment(
+    daily_id: UUID,
+    payload: DailyAssignmentUpdateRequest,
+    request: Request,
+    auth: AuthContext = Depends(require_permission(PERM_ASSIGNMENTS_MANAGE)),
+    db: Session = Depends(get_db),
+) -> DailyAssignmentOut:
+    return update_daily_assignment(
+        db,
+        daily_id=daily_id,
+        payload=payload,
+        actor_user_id=auth.user.id,
+        request_id=get_request_id(request),
+    )
+
+
+@router.post("/assignments/daily/{daily_id}/cancel", response_model=DailyAssignmentOut)
+def cancel_daily_planner_assignment(
+    daily_id: UUID,
+    request: Request,
+    auth: AuthContext = Depends(require_permission(PERM_ASSIGNMENTS_MANAGE)),
+    db: Session = Depends(get_db),
+) -> DailyAssignmentOut:
+    return cancel_daily_assignment(
+        db,
+        daily_id=daily_id,
+        actor_user_id=auth.user.id,
+        request_id=get_request_id(request),
+    )
+
+
+@router.get("/me/daily-assignments", response_model=list[DailyAssignmentOut])
+def my_daily_assignments(
+    auth: AuthContext = Depends(require_permission(PERM_ASSIGNMENTS_READ_OWN)),
+    db: Session = Depends(get_db),
+) -> list[DailyAssignmentOut]:
+    if ROLE_FIELD_WORKER not in auth.roles:
+        raise AppError(403, "FORBIDDEN", "Only field surveyors can view their daily assignments.")
+    return list_surveyor_daily_assignments(db, field_worker_id=auth.user.id)
+
+
+@router.post("/me/daily-assignments/{daily_id}/accept", response_model=DailyAssignmentOut)
+def accept_my_daily_assignment(
+    daily_id: UUID,
+    request: Request,
+    auth: AuthContext = Depends(require_permission(PERM_ASSIGNMENTS_READ_OWN)),
+    db: Session = Depends(get_db),
+) -> DailyAssignmentOut:
+    if ROLE_FIELD_WORKER not in auth.roles:
+        raise AppError(403, "FORBIDDEN", "Only field surveyors can accept daily assignments.")
+    return accept_surveyor_daily_assignment(
+        db,
+        daily_id=daily_id,
+        field_worker_id=auth.user.id,
+        request_id=get_request_id(request),
+    )
+
+
+@router.post("/me/daily-assignments/{daily_id}/start", response_model=AssignmentOut)
+def start_my_daily_assignment(
+    daily_id: UUID,
+    request: Request,
+    auth: AuthContext = Depends(require_permission(PERM_VISITS_WRITE_OWN)),
+    db: Session = Depends(get_db),
+) -> AssignmentOut:
+    if ROLE_FIELD_WORKER not in auth.roles:
+        raise AppError(403, "FORBIDDEN", "Only field surveyors can start field interviews.")
+    authorized_booths = get_authorized_booth_ids(db, auth)
+    asg = start_surveyor_daily_assignment(
+        db,
+        daily_id=daily_id,
+        field_worker_id=auth.user.id,
+        authorized_booths=authorized_booths,
+        request_id=get_request_id(request),
+    )
+    return AssignmentOut(**asg)
