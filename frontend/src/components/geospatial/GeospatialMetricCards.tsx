@@ -2,12 +2,25 @@
 
 import type { ConstituencyOperationalMapOut, GeographicQualityOut } from './types';
 
+export interface DailyPlannerSummary {
+  assignmentDate: string;
+  totalAssignments: number;
+  assignedBooths: number;
+  pendingAcceptance: number;
+  inProgress: number;
+}
+
 interface GeospatialMetricCardsProps {
   operational: ConstituencyOperationalMapOut | null;
   quality: GeographicQualityOut | null;
+  dailySummary?: DailyPlannerSummary | null;
 }
 
-export function GeospatialMetricCards({ operational, quality }: GeospatialMetricCardsProps) {
+export function GeospatialMetricCards({
+  operational,
+  quality,
+  dailySummary,
+}: GeospatialMetricCardsProps) {
   const totalBooths = operational?.total_booths ?? quality?.total_booths ?? 0;
   const verifiedCoords = quality?.verified_coordinates ?? 0;
   const unavailableCoords =
@@ -44,11 +57,19 @@ export function GeospatialMetricCards({ operational, quality }: GeospatialMetric
       dot: unavailableCoords > 0 ? 'bg-mapu-warning' : 'bg-mapu-success',
     },
     {
-      label: 'Active Assignments',
-      value: operational ? String(operational.assigned_references) : '—',
-      subtext: operational
-        ? `${operational.assigned_booths}/${operational.total_booths} booths active`
-        : 'Loading',
+      label: dailySummary
+        ? `Next Field (${dailySummary.assignmentDate})`
+        : 'Active Assignments',
+      value: dailySummary
+        ? String(dailySummary.totalAssignments)
+        : operational
+          ? String(operational.assigned_references)
+          : '—',
+      subtext: dailySummary
+        ? `${dailySummary.assignedBooths}/${totalBooths} booths · ${dailySummary.pendingAcceptance} pending · ${dailySummary.inProgress} active`
+        : operational
+          ? `${operational.assigned_booths}/${operational.total_booths} booths active`
+          : 'Loading',
       dot: 'bg-mapu-info',
     },
     {

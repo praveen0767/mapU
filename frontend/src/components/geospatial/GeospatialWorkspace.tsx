@@ -18,7 +18,7 @@ import { useAuth } from '../../context/AuthContext';
 import { useGappa } from '../gappa/GappaContext';
 import { useLocale } from '../../i18n';
 import { PageHeader, SkeletonBlock, StatusPill } from '../ui/EnterprisePrimitives';
-import type { Constituency } from '../../types';
+import type { Constituency, DailyAssignment, DailyPlannerView } from '../../types';
 import { BoothDetailPanel } from './BoothDetailPanel';
 import { CoordinateVerificationQueue } from './CoordinateVerificationQueue';
 import { GeospatialLayerControl } from './GeospatialLayerControl';
@@ -59,6 +59,9 @@ export function GeospatialWorkspace() {
   const isAdmin = Boolean(
     user?.roles.includes('ADMIN') || user?.permissions.includes('geography:manage')
   );
+  const canManageAssignments = Boolean(
+    user?.roles.includes('ADMIN') || user?.permissions.includes('assignments:manage')
+  );
 
   const [constituencies, setConstituencies] = useState<Constituency[]>([]);
   const [constituencyId, setConstituencyId] = useState('');
@@ -71,6 +74,8 @@ export function GeospatialWorkspace() {
   const [operational, setOperational] = useState<ConstituencyOperationalMapOut | null>(null);
   const [quality, setQuality] = useState<GeographicQualityOut | null>(null);
   const [layersData, setLayersData] = useState<ConstituencyLayersOut | null>(null);
+  const [dailyPlanner, setDailyPlanner] = useState<DailyPlannerView | null>(null);
+  const [dailyError, setDailyError] = useState<string | null>(null);
 
   const [leftTab, setLeftTab] = useState<LeftTab>('booths');
   const [boothSearch, setBoothSearch] = useState('');
@@ -188,6 +193,60 @@ export function GeospatialWorkspace() {
         b.polling_station_name.toLowerCase().includes(q)
     );
   }, [booths, deferredSearch]);
+
+  useEffect(() => {
+    if (!canManageAssignments) {
+      setDailyPlanner(null);
+      setDailyError(null);
+      return;
+    }
+    let cancelled = false;
+    apiRequest<DailyPlannerView>('/assignments/daily')
+      .then((res) => {
+        if (!cancelled) {
+          setDailyPlanner(res);
+          setDailyError(null);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setDailyError(
+            err instanceof ApiError ? err.message : 'Failed to load daily booth assignments.'
+          );
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [canManageAssignments]);
+
+  const dailyByBoothId = useMemo(() => {
+    const map: Record<string, DailyAssignment[]> = {};
+    if (!dailyPlanner) return map;
+    for (const row of dailyPlanner.assignments) {
+      if (row.status === 'cancelled') continue;
+      if (!map[row.booth_id]) map[row.booth_id] = [];
+      map[row.booth_id].push(row);
+    }
+    return map;
+  }, [dailyPlanner]);
+
+  const dailySummary = useMemo(() => {
+    if (!dailyPlanner) return null;
+    const active = dailyPlanner.assignments.filter((a) => a.status !== 'cancelled');
+    const distinctBooths = new Set(active.map((a) => a.booth_id));
+    const pendingAcceptance = active.filter((a) => a.status === 'assigned').length;
+    const inProgress = active.filter(
+      (a) => a.status === 'accepted' || a.status === 'in_progress'
+    ).length;
+    return {
+      assignmentDate: dailyPlanner.assignment_date,
+      totalAssignments: active.length,
+      assignedBooths: distinctBooths.size,
+      pendingAcceptance,
+      inProgress,
+    };
+  }, [dailyPlanner]);
 
   const selectedConstituency = useMemo(
     () => constituencies.find((c) => c.id === constituencyId) || null,
@@ -329,8 +388,22 @@ export function GeospatialWorkspace() {
         </div>
       )}
 
+      {dailyError && (
+        <div
+          role="alert"
+          className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-2 text-xs text-amber-900 flex items-center gap-2"
+        >
+          <ShieldAlert className="w-4 h-4 shrink-0" />
+          <span>Daily assignment planner unavailable: {dailyError}</span>
+        </div>
+      )}
+
       {/* Compact Hairline Analytics Strip */}
-      <GeospatialMetricCards operational={operational} quality={quality} />
+      <GeospatialMetricCards
+        operational={operational}
+        quality={quality}
+        dailySummary={dailySummary}
+      />
 
       {/* Map-First Responsive Grid: Map appears FIRST on mobile/tablet, centre on desktop */}
       <div className="grid grid-cols-1 xl:grid-cols-[296px_minmax(0,1fr)_324px] gap-4 items-start">
@@ -535,11 +608,30 @@ export function GeospatialWorkspace() {
                               )}
                             </span>
                             <span className="font-mono tabular-nums">
-                              {(op?.submitted_v1 ?? 0) > 0
-                                ? `${op?.submitted_v1} submitted`
-                                : '0 submitted'}
+                              {dailyByBoothId[b.booth_id]?.length
+                                ? `${dailyByBoothId[b.booth_id].length} scheduled`
+                                : (op?.submitted_v1 ?? 0) > 0
+                                  ? `${op?.submitted_v1} submitted`
+                                  : '0 submitted'}
                             </span>
                           </div>
+                          {dailyByBoothId[b.booth_id]?.length ? (
+                            <div className="pt-1 border-t border-mapu-border/60 space-y-0.5">
+                              {dailyByBoothId[b.booth_id].map((da) => (
+                                <div
+                                  key={da.id}
+                                  className="flex items-center justify-between text-[10.5px] text-mapu-navy"
+                                >
+                                  <span className="truncate font-medium">
+                                    {da.field_worker_name}
+                                  </span>
+                                  <span className="font-mono text-[10px] capitalize text-mapu-muted shrink-0 ml-2">
+                                    {da.status.replace('_', ' ')}
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          ) : null}
                         </button>
                       );
                     })}
