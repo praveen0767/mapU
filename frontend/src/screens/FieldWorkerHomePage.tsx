@@ -68,14 +68,14 @@ export function FieldWorkerHomePage() {
     }
   };
 
-  const handleStartDaily = async (dailyId: string) => {
+  const handleStartDaily = async (dailyId: string, boothId: string) => {
     setDailyBusyId(dailyId);
     setError(null);
     try {
-      const created = await apiRequest<Assignment>(`/me/daily-assignments/${dailyId}/start`, {
+      await apiRequest<Assignment>(`/me/daily-assignments/${dailyId}/start`, {
         method: 'POST',
       });
-      router.push(`/field/assignments/${created.id}/consent`);
+      router.push(`/field/booths/${boothId}`);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : t('mobileSurvey.networkError'));
       setDailyBusyId(null);
@@ -381,7 +381,7 @@ export function FieldWorkerHomePage() {
                       {d.status !== 'completed' && d.status !== 'cancelled' && (
                         <button
                           type="button"
-                          onClick={() => handleStartDaily(d.id)}
+                          onClick={() => handleStartDaily(d.id, d.booth_id)}
                           disabled={dailyBusyId === d.id}
                           className="survey-touch-target flex-1 rounded-xl bg-mapu-navy px-3 py-2 text-xs font-bold text-white disabled:opacity-50"
                         >
