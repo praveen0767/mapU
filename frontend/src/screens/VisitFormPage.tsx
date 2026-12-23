@@ -6,7 +6,6 @@ import { useParams } from 'next/navigation';
 import {
   AlertCircle,
   ArrowLeft,
-  ArrowRight,
   Camera,
   CheckCircle2,
   Loader2,
@@ -24,7 +23,6 @@ import {
   SurveyProgress,
 } from '../components/surveyor/MobileQuestionComponents';
 import {
-  SurveyReview,
   SurveySubmissionSuccess,
 } from '../components/surveyor/SurveyReviewAndReceipt';
 import type {
@@ -64,7 +62,6 @@ export function VisitFormPage() {
   const [receipt, setReceipt] = useState<VisitSubmitReceipt | null>(null);
   const [answersMap, setAnswersMap] = useState<Record<string, AnswerPayload>>({});
   const [stepIdx, setStepIdx] = useState(0); // 0..N-1 = question index, N = review screen
-  const [inlineError, setInlineError] = useState<string | null>(null);
   const [saveState, setSaveState] = useState<SaveIndicatorState>('idle');
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
@@ -124,8 +121,7 @@ export function VisitFormPage() {
       .sort((a, b) => a.display_order - b.display_order);
   }, [survey, vNum]);
 
-  const isReviewStep = stageQuestions.length > 0 && stepIdx >= stageQuestions.length;
-  const currentQuestion = !isReviewStep ? stageQuestions[stepIdx] ?? null : null;
+  const isReviewStep = false;
 
   const setAnswer = (q: Question, patch: Partial<AnswerPayload>) => {
     if (!q.id) return;
@@ -140,7 +136,6 @@ export function VisitFormPage() {
       };
       return { ...prev, [qid]: { ...current, ...patch } };
     });
-    setInlineError(null);
     setError(null);
     setSaveState('unsaved');
   };
@@ -192,31 +187,10 @@ export function VisitFormPage() {
     return missing;
   }, [stageQuestions, answersMap]);
 
-  const validateSingleQuestion = (q: Question): string | null => {
-    const qid = q.id || '';
-    const ans = answersMap[qid];
-    if (q.is_required && !isQuestionAnswered(q, ans)) {
-      return t('mobileSurvey.fieldRequiredError');
-    }
-    if (q.question_type === 'numeric' && ans?.numeric_value !== null && ans?.numeric_value !== undefined) {
-      const rules = q.validation_rules || {};
-      if (typeof rules.min === 'number' && ans.numeric_value < rules.min) {
-        return `${t('mobileSurvey.minValueError')} ${rules.min}.`;
-      }
-      if (typeof rules.max === 'number' && ans.numeric_value > rules.max) {
-        return `${t('mobileSurvey.maxValueError')} ${rules.max}.`;
-      }
-    }
-    if (duplicatePriorityConflicts[q.question_key]) {
-      return t('visit.duplicatePriorityError');
-    }
-    return null;
-  };
-
   const handleSaveDraft = async () => {
     if (!visit || saveState === 'saving') return;
     if (Object.keys(duplicatePriorityConflicts).length > 0) {
-      setInlineError(t('visit.duplicatePriorityError'));
+      setError(t('visit.duplicatePriorityError'));
       return;
     }
     setSaveState('saving');
@@ -235,25 +209,6 @@ export function VisitFormPage() {
       setSaveState('error');
       setError(err instanceof ApiError ? err.message : t('mobileSurvey.saveFailedDetail'));
     }
-  };
-
-  const handleContinue = () => {
-    if (!currentQuestion) return;
-    const msg = validateSingleQuestion(currentQuestion);
-    if (msg) {
-      setInlineError(msg);
-      return;
-    }
-    setInlineError(null);
-    setStepIdx((i) => Math.min(stageQuestions.length, i + 1));
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  };
-
-  const handleBack = () => {
-    setInlineError(null);
-    setError(null);
-    setStepIdx((i) => Math.max(0, i - 1));
-    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const handleUploadEvidence = async (file: File | null) => {
@@ -325,18 +280,12 @@ export function VisitFormPage() {
     }
   };
 
-  const blockedCodeForCurrent = useMemo(() => {
-    if (!currentQuestion) return null;
-    const targetKey = currentQuestion.validation_rules?.must_differ_from;
-    return typeof targetKey === 'string' ? selectedCodeByQuestionKey[targetKey] ?? null : null;
-  }, [currentQuestion, selectedCodeByQuestionKey]);
-
   const totalSteps = stageQuestions.length + 1; // questions + review step
   const isSingleVisit =
     survey?.workflow?.requires_visit_2 === false || visit?.requires_visit_2 === false;
 
   const bottomBar =
-    loading || receipt || !visit || !survey ? null : isReviewStep ? (
+    loading || receipt || !visit || !survey ? null : (
       <div className="space-y-2">
         <button
           type="button"
@@ -362,63 +311,17 @@ export function VisitFormPage() {
           </span>
         </button>
         <div className="grid grid-cols-2 gap-2">
-          <button
-            type="button"
-            onClick={handleBack}
-            disabled={submitting}
-            className="survey-touch-target inline-flex items-center justify-center gap-1.5 rounded-xl border border-mapu-border bg-white px-3 py-2.5 text-sm font-semibold text-mapu-navy disabled:opacity-50"
+          <Link
+            href="/field"
+            className="survey-touch-target inline-flex items-center justify-center gap-1.5 rounded-xl border border-mapu-border bg-white px-3 py-2.5 text-sm font-semibold text-mapu-muted"
           >
             <ArrowLeft className="w-4 h-4" />
-            <span>{t('mobileSurvey.back')}</span>
-          </button>
+            <span>{t('mobileSurvey.exitToList')}</span>
+          </Link>
           <button
             type="button"
             onClick={handleSaveDraft}
             disabled={submitting || saveState === 'saving'}
-            className="survey-touch-target inline-flex items-center justify-center gap-1.5 rounded-xl border border-mapu-navy bg-white px-3 py-2.5 text-sm font-semibold text-mapu-navy disabled:opacity-50"
-          >
-            <Save className="w-4 h-4" />
-            <span>{t('visit.saveDraft')}</span>
-          </button>
-        </div>
-      </div>
-    ) : (
-      <div className="space-y-2">
-        <button
-          type="button"
-          onClick={handleContinue}
-          className="survey-touch-target w-full inline-flex items-center justify-center gap-2 rounded-xl bg-mapu-navy px-4 py-3 text-base font-semibold text-white active:bg-mapu-secondary"
-        >
-          <span>
-            {stepIdx === stageQuestions.length - 1
-              ? t('mobileSurvey.reviewAnswers')
-              : t('mobileSurvey.continue')}
-          </span>
-          <ArrowRight className="w-5 h-5" />
-        </button>
-        <div className="grid grid-cols-2 gap-2">
-          {stepIdx > 0 ? (
-            <button
-              type="button"
-              onClick={handleBack}
-              className="survey-touch-target inline-flex items-center justify-center gap-1.5 rounded-xl border border-mapu-border bg-white px-3 py-2.5 text-sm font-semibold text-mapu-navy"
-            >
-              <ArrowLeft className="w-4 h-4" />
-              <span>{t('mobileSurvey.back')}</span>
-            </button>
-          ) : (
-            <Link
-              href="/field"
-              className="survey-touch-target inline-flex items-center justify-center gap-1.5 rounded-xl border border-mapu-border bg-white px-3 py-2.5 text-sm font-semibold text-mapu-muted"
-            >
-              <ArrowLeft className="w-4 h-4" />
-              <span>{t('mobileSurvey.exitToList')}</span>
-            </Link>
-          )}
-          <button
-            type="button"
-            onClick={handleSaveDraft}
-            disabled={saveState === 'saving'}
             className="survey-touch-target inline-flex items-center justify-center gap-1.5 rounded-xl border border-mapu-navy bg-white px-3 py-2.5 text-sm font-semibold text-mapu-navy disabled:opacity-50"
           >
             <Save className="w-4 h-4" />
@@ -504,112 +407,108 @@ export function VisitFormPage() {
               }
             />
 
-            {isReviewStep ? (
-              <div className="space-y-4">
-                <SurveyReview
-                  survey={survey}
-                  visit={visit}
-                  questions={stageQuestions}
-                  answersMap={answersMap}
-                  missingQuestionIds={missingQuestionIds}
-                  conflictKeys={duplicatePriorityConflicts}
-                  onEditQuestion={(idx) => {
-                    setStepIdx(idx);
-                    setInlineError(null);
-                    window.scrollTo({ top: 0, behavior: 'smooth' });
-                  }}
-                />
-                <div className="bg-white rounded-xl border border-mapu-border p-4 space-y-3">
-                  <div className="flex items-center gap-2 text-sm font-bold text-mapu-navy">
-                    <Camera className="w-4 h-4 text-mapu-gold-text" />
-                    <span>Optional Issue Photo Evidence</span>
-                  </div>
-                  <p className="text-xs text-mapu-muted leading-relaxed">
-                    Optional: photograph physical infrastructure or public-service issues only. Do NOT
-                    photograph voters, faces, IDs, or private interiors. EXIF metadata is stripped
-                    automatically.
-                  </p>
-                  <label className="flex items-start gap-2 text-xs text-mapu-text cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={purposeAcknowledged}
-                      onChange={(e) => setPurposeAcknowledged(e.target.checked)}
-                      className="mt-0.5 rounded border-mapu-border"
-                    />
-                    <span>I confirm this photo contains no voters, faces, or personal IDs.</span>
-                  </label>
-                  <label className="survey-touch-target inline-flex items-center justify-center gap-2 w-full rounded-xl border-2 border-dashed border-mapu-border bg-slate-50 px-4 py-3 text-xs font-semibold text-mapu-navy cursor-pointer hover:bg-slate-100">
-                    {uploadingPhoto ? (
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                    ) : (
-                      <Upload className="w-4 h-4" />
-                    )}
-                    <span>{uploadingPhoto ? 'Uploading & stripping EXIF…' : 'Attach Issue Photo (JPG/PNG/WebP, max 5 MB)'}</span>
-                    <input
-                      type="file"
-                      accept="image/jpeg,image/png,image/webp"
-                      disabled={uploadingPhoto}
-                      onChange={(e) => {
-                        const f = e.target.files?.[0] || null;
-                        e.target.value = '';
-                        handleUploadEvidence(f);
-                      }}
-                      className="hidden"
-                    />
-                  </label>
-                  {photoError && (
-                    <div className="text-xs font-semibold text-mapu-red">{photoError}</div>
-                  )}
-                  {evidencePhotos.length > 0 && (
-                    <div className="space-y-1.5 pt-1">
-                      <div className="text-[11px] font-bold uppercase tracking-wider text-mapu-muted">
-                        Attached Photos ({evidencePhotos.length})
-                      </div>
-                      {evidencePhotos.map((p) => {
-                        const apiOrigin = (process.env.NEXT_PUBLIC_API_URL || '/api/v1').replace(
-                          /\/api\/v1$/,
-                          ''
-                        );
-                        return (
-                          <div
-                            key={p.id}
-                            className="flex items-center justify-between text-xs bg-slate-50 border border-mapu-border rounded-lg px-3 py-2"
-                          >
-                            <span className="font-mono text-mapu-navy truncate">
-                              {p.mime_type} · {Math.round(p.file_size_bytes / 1024)} KB · EXIF
-                              stripped
-                            </span>
-                            {p.access_url && (
-                              <a
-                                href={`${apiOrigin}${p.access_url}`}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="font-semibold text-mapu-navy underline shrink-0 ml-2"
-                              >
-                                View
-                              </a>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
+            <div className="space-y-4">
+              {stageQuestions.map((q) => {
+                const targetKey = q.validation_rules?.must_differ_from;
+                const blockedCode =
+                  typeof targetKey === 'string'
+                    ? selectedCodeByQuestionKey[targetKey] ?? null
+                    : null;
+                return (
+                  <QuestionRenderer
+                    key={q.id || q.question_key}
+                    question={q}
+                    answer={q.id ? answersMap[q.id] : undefined}
+                    blockedOptionCode={blockedCode}
+                    validationError={
+                      duplicatePriorityConflicts[q.question_key]
+                        ? t('visit.duplicatePriorityError')
+                        : null
+                    }
+                    onPatchAnswer={(patch) => setAnswer(q, patch)}
+                  />
+                );
+              })}
+              <div className="bg-white rounded-xl border border-mapu-border p-4 space-y-3">
+                <div className="flex items-center gap-2 text-sm font-bold text-mapu-navy">
+                  <Camera className="w-4 h-4 text-mapu-gold-text" />
+                  <span>Optional Issue Photo Evidence</span>
                 </div>
+                <p className="text-xs text-mapu-muted leading-relaxed">
+                  Optional: photograph physical infrastructure or public-service issues only. Do NOT
+                  photograph voters, faces, IDs, or private interiors. EXIF metadata is stripped
+                  automatically.
+                </p>
+                <label className="flex items-start gap-2 text-xs text-mapu-text cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={purposeAcknowledged}
+                    onChange={(e) => setPurposeAcknowledged(e.target.checked)}
+                    className="mt-0.5 rounded border-mapu-border"
+                  />
+                  <span>I confirm this photo contains no voters, faces, or personal IDs.</span>
+                </label>
+                <label className="survey-touch-target inline-flex items-center justify-center gap-2 w-full rounded-xl border-2 border-dashed border-mapu-border bg-slate-50 px-4 py-3 text-xs font-semibold text-mapu-navy cursor-pointer hover:bg-slate-100">
+                  {uploadingPhoto ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Upload className="w-4 h-4" />
+                  )}
+                  <span>
+                    {uploadingPhoto
+                      ? 'Uploading & stripping EXIF…'
+                      : 'Attach Issue Photo (JPG/PNG/WebP, max 5 MB)'}
+                  </span>
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    disabled={uploadingPhoto}
+                    onChange={(e) => {
+                      const f = e.target.files?.[0] || null;
+                      e.target.value = '';
+                      handleUploadEvidence(f);
+                    }}
+                    className="hidden"
+                  />
+                </label>
+                {photoError && (
+                  <div className="text-xs font-semibold text-mapu-red">{photoError}</div>
+                )}
+                {evidencePhotos.length > 0 && (
+                  <div className="space-y-1.5 pt-1">
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-mapu-muted">
+                      Attached Photos ({evidencePhotos.length})
+                    </div>
+                    {evidencePhotos.map((p) => {
+                      const apiOrigin = (process.env.NEXT_PUBLIC_API_URL || '/api/v1').replace(
+                        /\/api\/v1$/,
+                        ''
+                      );
+                      return (
+                        <div
+                          key={p.id}
+                          className="flex items-center justify-between text-xs bg-slate-50 border border-mapu-border rounded-lg px-3 py-2"
+                        >
+                          <span className="font-mono text-mapu-navy truncate">
+                            {p.mime_type} · {Math.round(p.file_size_bytes / 1024)} KB · EXIF stripped
+                          </span>
+                          {p.access_url && (
+                            <a
+                              href={`${apiOrigin}${p.access_url}`}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="font-semibold text-mapu-navy underline shrink-0 ml-2"
+                            >
+                              View
+                            </a>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
-            ) : currentQuestion ? (
-              <QuestionRenderer
-                question={currentQuestion}
-                answer={currentQuestion.id ? answersMap[currentQuestion.id] : undefined}
-                blockedOptionCode={blockedCodeForCurrent}
-                validationError={
-                  inlineError ||
-                  (duplicatePriorityConflicts[currentQuestion.question_key]
-                    ? t('visit.duplicatePriorityError')
-                    : null)
-                }
-                onPatchAnswer={(patch) => setAnswer(currentQuestion, patch)}
-              />
-            ) : null}
+            </div>
           </>
         ) : null}
       </div>
