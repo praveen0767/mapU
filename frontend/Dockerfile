@@ -18,6 +18,9 @@ ENV NEXT_TELEMETRY_DISABLED=1
 COPY --from=deps /app/node_modules ./node_modules
 COPY frontend/ ./
 
+ARG MAPU_API_ORIGIN
+ENV MAPU_API_ORIGIN=${MAPU_API_ORIGIN}
+
 RUN npm run build
 
 
