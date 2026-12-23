@@ -47,6 +47,34 @@ export function CandidateGeospatialPage() {
   const [operational, setOperational] = useState<ConstituencyOperationalMapOut | null>(null);
   const [quality, setQuality] = useState<GeographicQualityOut | null>(null);
   const [selectedBoothId, setSelectedBoothId] = useState<string | null>(null);
+  const [boothVoters, setBoothVoters] = useState<
+    Array<{ id: string; serial_no: number | null; elector_name: string; short_address: string }>
+  >([]);
+  const [votersLoading, setVotersLoading] = useState(false);
+
+  useEffect(() => {
+    if (!constituencyId || !selectedBoothId) {
+      setBoothVoters([]);
+      return;
+    }
+    let cancelled = false;
+    setVotersLoading(true);
+    apiRequest<{
+      items: Array<{ id: string; serial_no: number | null; elector_name: string; short_address: string }>;
+    }>(`/geospatial/constituencies/${constituencyId}/booths/${selectedBoothId}/voters?limit=100`)
+      .then((res) => {
+        if (!cancelled) setBoothVoters(res.items || []);
+      })
+      .catch(() => {
+        if (!cancelled) setBoothVoters([]);
+      })
+      .finally(() => {
+        if (!cancelled) setVotersLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [constituencyId, selectedBoothId]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -209,6 +237,32 @@ export function CandidateGeospatialPage() {
                   <span className="font-mono font-bold text-mapu-navy">
                     {operationalByBoothId[selectedBooth.booth_id]?.submitted_v1 ?? 0}
                   </span>
+                </div>
+                <div className="pt-2 border-t border-mapu-border/70 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-mapu-navy">
+                      Voter List ({boothVoters.length})
+                    </span>
+                    {votersLoading && <span className="text-mapu-muted">Loading…</span>}
+                  </div>
+                  <div className="max-h-64 overflow-y-auto divide-y divide-mapu-border/60 border border-mapu-border/70 rounded-md">
+                    {boothVoters.map((v) => (
+                      <div key={v.id} className="px-2.5 py-1.5">
+                        <div className="font-medium text-mapu-navy truncate">
+                          {v.serial_no ? `#${v.serial_no} ` : ''}
+                          {v.elector_name}
+                        </div>
+                        <div className="text-[11px] text-mapu-muted truncate">
+                          {v.short_address}
+                        </div>
+                      </div>
+                    ))}
+                    {!votersLoading && boothVoters.length === 0 && (
+                      <div className="px-2.5 py-3 text-center text-mapu-muted">
+                        No voter records loaded.
+                      </div>
+                    )}
+                  </div>
                 </div>
                 <Button
                   variant="secondary"
