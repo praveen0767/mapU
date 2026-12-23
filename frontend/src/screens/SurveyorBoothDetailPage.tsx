@@ -52,6 +52,10 @@ export function SurveyorBoothDetailPage() {
   const [rosterLoading, setRosterLoading] = useState(false);
   const [startingElectorId, setStartingElectorId] = useState<string | null>(null);
   const [togglingElectorId, setTogglingElectorId] = useState<string | null>(null);
+  const [showManualEntry, setShowManualEntry] = useState(false);
+  const [manualName, setManualName] = useState('');
+  const [manualLocality, setManualLocality] = useState('');
+  const [manualSubmitting, setManualSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const [searchInput, setSearchInput] = useState('');
@@ -173,6 +177,23 @@ export function SurveyorBoothDetailPage() {
 
   const totalPages = roster ? Math.max(1, Math.ceil(roster.total / PAGE_SIZE)) : 1;
   const completedElectors = roster?.completed_count ?? booth?.completed_workflows ?? 0;
+  const handleStartManualInterview = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!boothId || manualSubmitting || !manualName.trim()) return;
+    setManualSubmitting(true);
+    setError(null);
+    try {
+      const created = await apiRequest<Assignment>('/me/interviews', {
+        method: 'POST',
+        body: JSON.stringify({ booth_id: boothId, is_synthetic: false }),
+      });
+      router.push(`/field/assignments/${created.id}/consent`);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : t('mobileSurvey.networkError'));
+      setManualSubmitting(false);
+    }
+  };
+
   const totalElectors = roster?.total_electors ?? booth?.total_electors ?? 0;
   const completionPct =
     totalElectors > 0 ? Math.min(100, Math.round((completedElectors / totalElectors) * 100)) : 0;
@@ -391,8 +412,52 @@ export function SurveyorBoothDetailPage() {
                   ))}
                 </div>
               ) : !roster || roster.items.length === 0 ? (
-                <div className="bg-white rounded-xl border border-mapu-border p-6 text-center text-xs text-mapu-muted">
-                  No electors match the current search or filter.
+                <div className="bg-white rounded-xl border border-mapu-border p-5 space-y-3 text-center">
+                  <div className="text-xs text-mapu-muted">
+                    No electors match the current search or filter.
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setManualName(searchQuery.trim());
+                      setShowManualEntry(true);
+                    }}
+                    className="survey-touch-target w-full rounded-xl border border-mapu-navy bg-mapu-tint/60 px-4 py-2.5 text-xs font-bold text-mapu-navy"
+                  >
+                    Voter not found? Record manually.
+                  </button>
+                  {showManualEntry && (
+                    <form
+                      onSubmit={handleStartManualInterview}
+                      className="text-left space-y-2.5 pt-2 border-t border-mapu-border"
+                    >
+                      <div className="text-xs font-bold text-mapu-navy">
+                        Manual Unverified Respondent Entry
+                      </div>
+                      <input
+                        type="text"
+                        required
+                        value={manualName}
+                        onChange={(e) => setManualName(e.target.value)}
+                        placeholder="Respondent full name (exact spelling)"
+                        className="w-full min-h-[42px] rounded-xl border border-mapu-border px-3 text-sm"
+                      />
+                      <input
+                        type="text"
+                        value={manualLocality}
+                        onChange={(e) => setManualLocality(e.target.value)}
+                        placeholder="Locality / House No. (optional)"
+                        className="w-full min-h-[42px] rounded-xl border border-mapu-border px-3 text-sm"
+                      />
+                      <button
+                        type="submit"
+                        disabled={manualSubmitting || !manualName.trim()}
+                        className="survey-touch-target w-full rounded-xl bg-mapu-navy px-4 py-2.5 text-xs font-bold text-white disabled:opacity-50"
+                      >
+                        {manualSubmitting ? 'Starting…' : 'Start Interview (Unverified)'}
+                      </button>
+                    </form>
+                  )}
                 </div>
               ) : (
                 <div className="space-y-2.5">

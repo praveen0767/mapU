@@ -34,6 +34,7 @@ data/private_evidence/
 **/*.sqlite
 **/*.sqlite3
 **/backups/
+exports/
 *.dump
 *.sql
 .vercel/

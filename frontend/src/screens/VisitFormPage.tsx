@@ -13,6 +13,10 @@ import {
   Upload,
 } from 'lucide-react';
 import { apiRequest, ApiError } from '../api/client';
+import {
+  removePendingSubmission,
+  savePendingSubmission,
+} from '../lib/offlineQueue';
 import { useLocale } from '../i18n';
 import {
   SurveyorMobileShell,
@@ -259,21 +263,43 @@ export function VisitFormPage() {
     setSubmitting(true);
     setSaveState('saving');
     setError(null);
+    const answersPayload = buildAnswersList();
+    await savePendingSubmission({
+      visitId: visit.id,
+      assignmentId: visit.assignment_id,
+      versionLock: visit.version_lock,
+      idempotencyKey,
+      answers: answersPayload,
+      status: 'pending_sync',
+      updatedAt: new Date().toISOString(),
+    });
     try {
       const submittedReceipt = await apiRequest<VisitSubmitReceipt>(`/visits/${visit.id}/submit`, {
         method: 'POST',
         headers: { 'Idempotency-Key': idempotencyKey },
         body: JSON.stringify({
           version_lock: visit.version_lock,
-          answers: buildAnswersList(),
+          answers: answersPayload,
         }),
       });
+      await removePendingSubmission(visit.id);
       setReceipt(submittedReceipt);
       setSaveState('saved');
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch (err) {
+      const msg = err instanceof ApiError ? err.message : t('mobileSurvey.submitFailedDetail');
+      await savePendingSubmission({
+        visitId: visit.id,
+        assignmentId: visit.assignment_id,
+        versionLock: visit.version_lock,
+        idempotencyKey,
+        answers: answersPayload,
+        status: 'failed',
+        lastError: msg,
+        updatedAt: new Date().toISOString(),
+      });
       setSaveState('error');
-      setError(err instanceof ApiError ? err.message : t('mobileSurvey.submitFailedDetail'));
+      setError(`${msg} (Saved locally on device — tap Confirm & Submit to retry.)`);
     } finally {
       setSubmitting(false);
       submitLockRef.current = false;

@@ -692,17 +692,37 @@ def list_booth_electors(
 
     filtered = all_rows
     if search and search.strip():
-        needle = search.strip().lower()
-        filtered = [
-            r
-            for r in filtered
-            if needle in r["full_name"].lower()
-            or needle in r["address"].lower()
-            or needle in r["short_address"].lower()
-            or (r["epic_no"] and needle in r["epic_no"].lower())
-            or needle in str(r["serial_number"])
-            or (r["reference_code"] and needle in r["reference_code"].lower())
-        ]
+        import re
+        import unicodedata
+
+        def _norm_text(val: str) -> str:
+            cleaned = unicodedata.normalize("NFKC", val).lower()
+            cleaned = re.sub(r"[^\w\s]", " ", cleaned)
+            return " ".join(cleaned.split())
+
+        tokens = _norm_text(search).split()
+        if tokens:
+            filtered = [
+                r
+                for r in filtered
+                if all(
+                    tok
+                    in _norm_text(
+                        " ".join(
+                            [
+                                r["full_name"],
+                                r.get("relative_name") or "",
+                                r["address"],
+                                r["short_address"],
+                                r["epic_no"] or "",
+                                str(r["serial_number"]),
+                                r["reference_code"] or "",
+                            ]
+                        )
+                    )
+                    for tok in tokens
+                )
+            ]
     if status_filter and status_filter.strip().lower() != "all":
         target = status_filter.strip().lower()
         filtered = [r for r in filtered if r["checkin_status"] == target]

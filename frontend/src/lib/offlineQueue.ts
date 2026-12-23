@@ -1,0 +1,82 @@
+import type { AnswerPayload } from '../types';
+
+export type PendingSyncStatus = 'pending_sync' | 'syncing' | 'failed';
+
+export interface PendingSubmission {
+  visitId: string;
+  assignmentId: string;
+  versionLock: number;
+  idempotencyKey: string;
+  answers: AnswerPayload[];
+  status: PendingSyncStatus;
+  lastError?: string;
+  updatedAt: string;
+}
+
+const DB_NAME = 'mapu_offline_queue';
+const DB_VERSION = 1;
+const STORE_NAME = 'pending_submissions';
+
+function openQueueDb(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') {
+      reject(new Error('IndexedDB unavailable'));
+      return;
+    }
+    const req = indexedDB.open(DB_NAME, DB_VERSION);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(STORE_NAME)) {
+        db.createObjectStore(STORE_NAME, { keyPath: 'visitId' });
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error || new Error('Failed to open IndexedDB'));
+  });
+}
+
+export async function savePendingSubmission(item: PendingSubmission): Promise<void> {
+  try {
+    const db = await openQueueDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      tx.objectStore(STORE_NAME).put(item);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    db.close();
+  } catch {
+    // Best-effort local durability; never crash form flow
+  }
+}
+
+export async function removePendingSubmission(visitId: string): Promise<void> {
+  try {
+    const db = await openQueueDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      tx.objectStore(STORE_NAME).delete(visitId);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    db.close();
+  } catch {
+    // ignore
+  }
+}
+
+export async function getPendingSubmission(visitId: string): Promise<PendingSubmission | null> {
+  try {
+    const db = await openQueueDb();
+    const res = await new Promise<PendingSubmission | null>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readonly');
+      const req = tx.objectStore(STORE_NAME).get(visitId);
+      req.onsuccess = () => resolve((req.result as PendingSubmission) || null);
+      req.onerror = () => reject(req.error);
+    });
+    db.close();
+    return res;
+  } catch {
+    return null;
+  }
+}

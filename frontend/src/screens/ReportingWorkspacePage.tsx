@@ -43,6 +43,8 @@ export function ReportingWorkspacePage() {
   const [driveStatus, setDriveStatus] = useState<DriveIntegrationStatus | null>(null);
 
   const [constituencyId, setConstituencyId] = useState('');
+  const [dailyDate, setDailyDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [dailyExporting, setDailyExporting] = useState(false);
   const [boothId, setBoothId] = useState('');
   const [surveyVersionId, setSurveyVersionId] = useState('');
   const [periodStart, setPeriodStart] = useState('');
@@ -171,6 +173,33 @@ export function ReportingWorkspacePage() {
         subtitle={t('reports.subheading')}
         actions={
           <>
+            <input
+              type="date"
+              aria-label="Daily Survey Export Date (IST)"
+              value={dailyDate}
+              onChange={(e) => setDailyDate(e.target.value)}
+              className="h-9 rounded-md border border-mapu-border bg-white px-2.5 text-xs text-mapu-navy"
+            />
+            <button
+              type="button"
+              disabled={dailyExporting}
+              onClick={async () => {
+                setDailyExporting(true);
+                try {
+                  await apiDownloadFile(
+                    `/reports/daily-survey-export?target_date=${encodeURIComponent(dailyDate)}`,
+                    { method: 'GET' },
+                    `mapU_Survey_Data_${dailyDate}.xlsx`
+                  );
+                } finally {
+                  setDailyExporting(false);
+                }
+              }}
+              className="h-9 inline-flex items-center gap-1.5 px-3.5 rounded-md border border-mapu-navy bg-mapu-tint text-mapu-navy text-xs font-semibold hover:bg-mapu-navy hover:text-white disabled:opacity-50"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>{dailyExporting ? 'Exporting…' : 'Daily Survey XLSX'}</span>
+            </button>
             <button
               type="button"
               onClick={handleGeneratePreview}

@@ -21,6 +21,7 @@ from mapu_api.modules.access_control.policy import (
 from mapu_api.modules.audit.service import record_audit_event
 from mapu_api.modules.identity.dependencies import AuthContext
 from mapu_api.modules.intelligence.router import _scope_booths, _validate_period
+from mapu_api.modules.reports.daily_export import build_daily_survey_workbook
 from mapu_api.modules.reports.schemas import (
     DriveIntegrationStatusOut,
     ReportPreviewOut,
@@ -133,6 +134,49 @@ def export_report_xlsx(
     )
     db.commit()
 
+    return Response(
+        content=xlsx_bytes,
+        media_type=XLSX_MIME_TYPE,
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@router.get("/daily-survey-export", dependencies=_auth_dependencies)
+def export_daily_survey_xlsx(
+    request: Request,
+    target_date: date | None = None,
+    auth: AuthContext = Depends(require_permission(PERM_GEOGRAPHY_READ)),
+    db: Session = Depends(get_db),
+) -> Response:
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from mapu_api.core.config import settings
+    from mapu_api.modules.access_control.dependencies import get_authorized_booth_ids
+
+    resolved_date = target_date or datetime.now(ZoneInfo("Asia/Kolkata")).date()
+    allowed_booths = None if ROLE_ADMIN in auth.roles else get_authorized_booth_ids(db, auth)
+    xlsx_bytes, _counts = build_daily_survey_workbook(
+        db,
+        target_date=resolved_date,
+        authorized_booth_ids=allowed_booths,
+        environment_name=settings.environment,
+    )
+    record_audit_event(
+        db,
+        actor_user_id=auth.user.id,
+        action="report.daily_survey_exported",
+        target_type="daily_survey_export",
+        target_id=None,
+        outcome="success",
+        request_id=get_request_id(request),
+    )
+    db.commit()
+    filename = f"mapU_Survey_Data_{resolved_date.isoformat()}.xlsx"
     return Response(
         content=xlsx_bytes,
         media_type=XLSX_MIME_TYPE,
