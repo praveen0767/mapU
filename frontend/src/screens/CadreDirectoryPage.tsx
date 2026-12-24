@@ -24,7 +24,7 @@ const PAGE_SIZE = 50;
 export function CadreDirectoryPage() {
   const [directory, setDirectory] = useState<CadreDirectory | null>(null);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<ApiError | null>(null);
 
   const [searchInput, setSearchInput] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
@@ -45,7 +45,11 @@ export function CadreDirectoryPage() {
       const res = await apiRequest<CadreDirectory>(`/cadres?${p.toString()}`);
       setDirectory(res);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Unable to load party cadre directory.');
+      setError(
+        err instanceof ApiError
+          ? err
+          : new ApiError(0, 'UNEXPECTED_ERROR', 'Unable to load party cadre directory.')
+      );
     } finally {
       setLoading(false);
     }
@@ -94,9 +98,24 @@ export function CadreDirectoryPage() {
       {error && (
         <div
           role="alert"
-          className="rounded-lg border border-mapu-red/30 bg-red-50 px-4 py-3 text-xs text-mapu-red"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-mapu-red/30 bg-red-50 px-4 py-3 text-xs text-mapu-red"
         >
-          {error}
+          <div>
+            <p className="font-semibold">Cadre directory could not be loaded.</p>
+            <p className="mt-1">{error.message}</p>
+            <p className="mt-1 font-mono text-[10px]">
+              {error.code}
+              {error.requestId ? ` · Request ID ${error.requestId}` : ''}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={loadCadres}
+            disabled={loading}
+            className="h-8 rounded border border-mapu-red/30 bg-white px-3 font-semibold disabled:opacity-50"
+          >
+            {loading ? 'Retrying…' : 'Try again'}
+          </button>
         </div>
       )}
 
@@ -222,7 +241,7 @@ export function CadreDirectoryPage() {
           <div className="p-4">
             <TableSkeleton rows={8} cols={5} />
           </div>
-        ) : !directory || directory.items.length === 0 ? (
+        ) : error ? null : !directory || directory.items.length === 0 ? (
           <div className="p-10 text-center text-xs text-mapu-muted">
             No party cadre members match the current filters.
           </div>
