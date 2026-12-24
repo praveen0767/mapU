@@ -176,12 +176,31 @@ def test_next_day_assignment_planner_and_revised_survey_with_photo(
 
     adm_headers = _login(api_client, admin.email, admin_pwd)
 
-    # 1. Create and publish the revised 8-question single-visit template
+    # 1. Create and publish the revised optional single-visit field form
     tpl = build_mandrem_v4_revised_template().model_dump()
     sv_res = api_client.post("/api/v1/questionnaires", headers=adm_headers, json=tpl)
     assert sv_res.status_code == 201, sv_res.text
     sv_id = sv_res.json()["id"]
-    assert len(sv_res.json()["questions"]) == 8
+    assert len(sv_res.json()["questions"]) == 15
+    assert all(question["is_required"] is False for question in sv_res.json()["questions"])
+    question_keys = {question["question_key"] for question in sv_res.json()["questions"]}
+    assert {
+        "primary_problem",
+        "first_problem_to_solve",
+        "leader_option_1",
+        "leader_option_2",
+        "leader_is_among_options",
+        "community_self_described",
+        "local_government_support",
+        "node_influencer_1_name",
+        "node_influencer_1_phone",
+        "local_institutions",
+        "social_influencer_name",
+        "social_influencer_phone",
+        "node_influencer_2_name",
+        "node_influencer_2_phone",
+        "surveyor_assessment",
+    } == question_keys
     pub_sv = api_client.post(f"/api/v1/questionnaires/{sv_id}/publish", headers=adm_headers)
     assert pub_sv.status_code == 200, pub_sv.text
     assert pub_sv.json()["workflow"]["requires_visit_2"] is False

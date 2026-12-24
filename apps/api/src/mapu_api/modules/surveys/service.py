@@ -324,18 +324,17 @@ def _validate_and_apply_answers(
     answers: list[AnswerIn],
 ) -> None:
     allowed_stages = _allowed_stages_for_visit(visit.visit_number)
-    seen_q: set[UUID] = set()
+    answers_by_question: dict[UUID, AnswerIn] = {}
     visit.responses.clear()
     db.flush()
 
     for ans in answers:
-        if ans.question_id in seen_q:
+        if ans.question_id in answers_by_question:
             raise AppError(
                 422,
                 "DUPLICATE_ANSWER",
                 f"Duplicate answer for question {ans.question_id}.",
             )
-        seen_q.add(ans.question_id)
 
         q = questions_map.get(ans.question_id)
         if q is None:
@@ -350,7 +349,12 @@ def _validate_and_apply_answers(
                 "WRONG_VISIT_STAGE",
                 f"Question '{q.question_key}' belongs to '{q.visit_stage}', not Visit {visit.visit_number}.",
             )
+        answers_by_question[q.id] = ans
 
+    for q in sorted(questions_map.values(), key=lambda item: item.display_order):
+        if q.visit_stage not in allowed_stages:
+            continue
+        ans = answers_by_question.get(q.id) or AnswerIn(question_id=q.id)
         valid_option_ids = {o.id for o in q.options}
         resp = Response(visit_id=visit.id, question_id=q.id)
 
@@ -396,29 +400,17 @@ def _validate_and_apply_answers(
                 resp.selected_options.append(ResponseSelectedOption(option_id=oid))
 
         elif q.question_type == "yes_no":
-            if ans.yes_no_value is None:
-                raise AppError(
-                    422,
-                    "INVALID_ANSWER",
-                    f"Question '{q.question_key}' requires a boolean yes/no value.",
-                )
             resp.yes_no_value = ans.yes_no_value
 
         elif q.question_type == "numeric":
-            if ans.numeric_value is None:
-                raise AppError(
-                    422,
-                    "INVALID_ANSWER",
-                    f"Question '{q.question_key}' requires a numeric value.",
-                )
             rules = q.validation_rules or {}
-            if "min" in rules and ans.numeric_value < Decimal(str(rules["min"])):
+            if ans.numeric_value is not None and "min" in rules and ans.numeric_value < Decimal(str(rules["min"])):
                 raise AppError(
                     422,
                     "INVALID_ANSWER",
                     f"Question '{q.question_key}' must be >= {rules['min']}.",
                 )
-            if "max" in rules and ans.numeric_value > Decimal(str(rules["max"])):
+            if ans.numeric_value is not None and "max" in rules and ans.numeric_value > Decimal(str(rules["max"])):
                 raise AppError(
                     422,
                     "INVALID_ANSWER",
@@ -426,15 +418,11 @@ def _validate_and_apply_answers(
                 )
             resp.numeric_value = ans.numeric_value
 
-        elif q.question_type == "short_structured":
-            if ans.text_value is None:
-                raise AppError(
-                    422,
-                    "INVALID_ANSWER",
-                    f"Question '{q.question_key}' requires a structured text value.",
-                )
+        elif q.question_type == "short_structured" and ans.text_value is not None:
             cleaned = "".join(
-                ch for ch in ans.text_value.strip() if ch >= " " or ch in ("\n", "\r", "\t")
+                ch
+                for ch in ans.text_value.strip()
+                if ch >= " " or ch in ("\n", "\r", "\t")
             )
             max_len = int((q.validation_rules or {}).get("max_length", 2000))
             if len(cleaned) > max_len:
@@ -443,7 +431,7 @@ def _validate_and_apply_answers(
                     "INVALID_ANSWER",
                     f"Question '{q.question_key}' exceeds max length {max_len}.",
                 )
-            resp.text_value = cleaned
+            resp.text_value = cleaned or None
 
         visit.responses.append(resp)
 
@@ -658,23 +646,6 @@ def submit_visit(
     if answers is not None:
         _validate_and_apply_answers(db, visit=visit, questions_map=questions_map, answers=answers)
         db.flush()
-
-    allowed_stages = _allowed_stages_for_visit(visit.visit_number)
-    resp_by_q = {r.question_id: r for r in visit.responses}
-    missing = [
-        q.question_key
-        for q in questions_map.values()
-        if q.visit_stage in allowed_stages
-        and q.is_required
-        and not _has_complete_answer(q, resp_by_q.get(q.id))
-    ]
-    if missing:
-        raise AppError(
-            422,
-            "MISSING_REQUIRED_ANSWERS",
-            f"Missing required answers for: {', '.join(sorted(missing))}",
-            {"missing_question_keys": sorted(missing)},
-        )
 
     _validate_cross_question_rules(visit=visit, questions_map=questions_map)
 
@@ -1223,16 +1194,19 @@ def list_operations_submissions(
         base_stmt = base_stmt.where(Visit.last_saved_at <= end_dt)
     if search and search.strip():
         pattern = f"%{search.strip()}%"
+        search_fields = [
+            HouseholdReference.reference_code.ilike(pattern),
+            Booth.code.ilike(pattern),
+            Booth.display_name.ilike(pattern),
+            BoothElector.full_name.ilike(pattern),
+            BoothElector.address.ilike(pattern),
+            SurveyVersion.code.ilike(pattern),
+            SurveyVersion.title.ilike(pattern),
+        ]
+        if allowed_booths is None:
+            search_fields.append(Visit.respondent_name.ilike(pattern))
         base_stmt = base_stmt.where(
-            or_(
-                HouseholdReference.reference_code.ilike(pattern),
-                Booth.code.ilike(pattern),
-                Booth.display_name.ilike(pattern),
-                BoothElector.full_name.ilike(pattern),
-                BoothElector.address.ilike(pattern),
-                SurveyVersion.code.ilike(pattern),
-                SurveyVersion.title.ilike(pattern),
-            )
+            or_(*search_fields)
         )
 
     total = int(db.scalar(select(func.count()).select_from(base_stmt.subquery())) or 0)
@@ -1261,6 +1235,7 @@ def list_operations_submissions(
                 booth_name=row.booth_name,
                 booth_short=format_short_booth_address(row.booth_code, row.booth_name),
                 elector_name=format_voter_name(row.elector_name),
+                respondent_name=(visit.respondent_name if allowed_booths is None else None),
                 short_address=(
                     format_short_elector_address(
                         row.elector_house_no, row.elector_section, row.elector_address
@@ -1331,19 +1306,13 @@ def get_operations_submission_detail(
     resp_by_q = {r.question_id: r for r in visit.responses}
 
     answer_items: list[OperationsAnswerItemOut] = []
-    required_count = 0
-    required_answered = 0
     answered_count = 0
 
     for q in stage_questions:
-        if q.is_required:
-            required_count += 1
         resp = resp_by_q.get(q.id)
         complete = _has_complete_answer(q, resp)
         if complete:
             answered_count += 1
-            if q.is_required:
-                required_answered += 1
         opt_map = {o.id: o.option_label for o in q.options}
         selected_labels = (
             [opt_map[so.option_id] for so in resp.selected_options if so.option_id in opt_map]
@@ -1358,7 +1327,7 @@ def get_operations_submission_detail(
                 question_type=q.question_type,
                 visit_stage=q.visit_stage,
                 display_order=q.display_order,
-                is_required=q.is_required,
+                is_required=False,
                 selected_option_labels=selected_labels,
                 yes_no_value=resp.yes_no_value if resp else None,
                 numeric_value=resp.numeric_value if resp else None,
@@ -1368,7 +1337,7 @@ def get_operations_submission_detail(
 
     validation_status = (
         "valid_complete"
-        if visit.status == "submitted" and required_answered >= required_count
+        if visit.status == "submitted"
         else "incomplete_draft"
     )
 
@@ -1427,7 +1396,7 @@ def get_operations_submission_detail(
         submitted_at=visit.submitted_at,
         validation_status=validation_status,
         answered_count=answered_count,
-        required_count=required_count,
+        required_count=0,
         answers=answer_items,
         audit_history=[
             OperationsAuditItemOut(

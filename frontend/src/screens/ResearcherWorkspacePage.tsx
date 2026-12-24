@@ -83,7 +83,7 @@ export function ResearcherWorkspacePage() {
     setMessage(null);
     try {
       const tpl = await apiRequest<Record<string, unknown>>(
-        '/questionnaires/templates/mandrem-community-research'
+        '/questionnaires/templates/mandrem-revised-single-visit'
       );
       const created = await apiRequest<SurveyVersionSummary>('/questionnaires', {
         method: 'POST',

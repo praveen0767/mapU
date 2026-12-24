@@ -401,11 +401,9 @@ export function QuestionRenderer({
           <span className="text-[11px] font-mono font-bold uppercase tracking-wider text-mapu-gold-text">
             {t('mobileSurvey.questionLabel')} {question.display_order}
           </span>
-          {question.is_required && (
-            <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-red-50 text-mapu-red text-[11px] font-semibold">
-              {t('mobileSurvey.required')}
-            </span>
-          )}
+          <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-slate-100 text-mapu-muted text-[11px] font-semibold">
+            {t('mobileSurvey.optional')}
+          </span>
         </div>
         <h2 className="text-[17px] font-bold text-mapu-navy leading-snug break-words">
           {question.prompt_text}

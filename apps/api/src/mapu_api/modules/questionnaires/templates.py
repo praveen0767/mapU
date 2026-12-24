@@ -154,123 +154,96 @@ def build_mandrem_community_research_template() -> SurveyVersionCreateRequest:
 
 
 def build_mandrem_v4_revised_template() -> SurveyVersionCreateRequest:
-    """Return the revised 8-question single-visit non-personal community & infrastructure survey.
-
-    - Q1, Q2, Q5-Q8: manual multi-line text entry (no individual political preference or PII)
-    - Q3: single select (First Priority / Second Priority)
-    - Q4: single select (RED / YELLOW / GREEN issue urgency classification)
-    - Q8 visible label: 'Community Groups & Local Activities' (SSG acronym undefined in docs)
-    """
-    return SurveyVersionCreateRequest(
-        code=MANDREM_TEMPLATE_CODE,
-        title="Mandrem Booth Field Survey (Revised Single-Visit)",
-        description=(
-            "Single-visit non-personal field survey covering major local problems, immediate "
-            "priority, issue urgency classification, community participation, local institutions, "
-            "public-service delivery, and community groups & local activities."
+    """Return the single-visit field form with optional free-text and controlled fields."""
+    text_fields = [
+        ("primary_problem", "1. What is the primary problem faced by this area/community?", 1, 1500),
+        ("first_problem_to_solve", "2. Which problem should be solved first?", 2, 1000),
+        ("leader_option_1", "3. Leader Option 1", 3, 200),
+        ("leader_option_2", "3. Leader Option 2", 4, 200),
+        ("community_self_described", "4. Community/caste (self-described)", 6, 200),
+        ("node_influencer_1_name", "5. Node Influencer 1 — Name", 8, 200),
+        ("node_influencer_1_phone", "5. Node Influencer 1 — Phone Number", 9, 32),
+        (
+            "local_institutions",
+            "6. List relevant local institutions, organisations or public-service contact points and their role in this area.",
+            10,
+            1500,
         ),
-        questions=[
+        ("social_influencer_name", "7. Social Influencer — Name", 11, 200),
+        ("social_influencer_phone", "7. Social Influencer — Phone Number", 12, 32),
+        ("node_influencer_2_name", "8. Node Influencer 2 — Name", 13, 200),
+        ("node_influencer_2_phone", "8. Node Influencer 2 — Phone Number", 14, 32),
+    ]
+    questions = [
+        QuestionIn(
+            question_key=key,
+            prompt_text=prompt,
+            question_type="short_structured",
+            visit_stage="visit_1",
+            display_order=order,
+            is_required=False,
+            validation_rules={"multiline": order in (1, 2, 10), "max_length": max_length},
+            options=[],
+        )
+        for key, prompt, order, max_length in text_fields
+    ]
+    questions.extend(
+        [
             QuestionIn(
-                question_key="major_local_problems",
-                prompt_text="What are the major problems affecting this booth or local area?",
-                question_type="short_structured",
-                visit_stage="visit_1",
-                display_order=1,
-                is_required=True,
-                validation_rules={"multiline": True, "max_length": 1500},
-                options=[],
-            ),
-            QuestionIn(
-                question_key="immediate_priority",
-                prompt_text="Which one local issue should be addressed first?",
-                question_type="short_structured",
-                visit_stage="visit_1",
-                display_order=2,
-                is_required=True,
-                validation_rules={"multiline": True, "max_length": 1000},
-                options=[],
-            ),
-            QuestionIn(
-                question_key="issue_priority",
-                prompt_text="What is the priority level of the issue identified above?",
+                question_key="leader_is_among_options",
+                prompt_text="3. Is our leader among these options?",
                 question_type="single_choice",
-                visit_stage="visit_1",
-                display_order=3,
-                is_required=True,
-                validation_rules=None,
-                options=_to_options(
-                    (
-                        ("first_priority", "First Priority"),
-                        ("second_priority", "Second Priority"),
-                    )
-                ),
-            ),
-            QuestionIn(
-                question_key="issue_urgency",
-                prompt_text="What is the current urgency status of this issue?",
-                question_type="single_choice",
-                visit_stage="visit_1",
-                display_order=4,
-                is_required=True,
-                validation_rules=None,
-                options=_to_options(
-                    (
-                        ("red", "RED — Urgent and unresolved; immediate attention needed."),
-                        ("yellow", "YELLOW — Requires attention or follow-up."),
-                        ("green", "GREEN — Resolved or currently low urgency."),
-                    )
-                ),
-            ),
-            QuestionIn(
-                question_key="community_participation",
-                prompt_text=(
-                    "Describe relevant community participation or local volunteer activity in this area."
-                ),
-                question_type="short_structured",
                 visit_stage="visit_1",
                 display_order=5,
-                is_required=True,
-                validation_rules={"multiline": True, "max_length": 1500},
-                options=[],
+                is_required=False,
+                options=_to_options(
+                    (
+                        ("yes", "Yes"),
+                        ("no", "No"),
+                        ("unknown", "Unknown"),
+                        ("prefer_not_to_answer", "Prefer not to answer"),
+                    )
+                ),
             ),
             QuestionIn(
-                question_key="local_institutions",
-                prompt_text=(
-                    "List relevant local institutions, organisations or public-service contact "
-                    "points and their role in this area."
-                ),
-                question_type="short_structured",
-                visit_stage="visit_1",
-                display_order=6,
-                is_required=True,
-                validation_rules={"multiline": True, "max_length": 1500},
-                options=[],
-            ),
-            QuestionIn(
-                question_key="public_service_delivery",
-                prompt_text=(
-                    "Describe how the relevant public service is currently functioning in this "
-                    "area, including any gaps residents report."
-                ),
-                question_type="short_structured",
+                question_key="local_government_support",
+                prompt_text="4. How would you assess local government support?",
+                question_type="single_choice",
                 visit_stage="visit_1",
                 display_order=7,
-                is_required=True,
-                validation_rules={"multiline": True, "max_length": 1500},
-                options=[],
+                is_required=False,
+                options=_to_options(
+                    (
+                        ("with_government", "With Government"),
+                        ("against_government", "Against Government"),
+                        ("mixed_neutral", "Mixed / Neutral"),
+                    )
+                ),
             ),
             QuestionIn(
-                question_key="community_groups_ssg",
-                prompt_text=(
-                    "Community Groups & Local Activities: Describe relevant community groups, "
-                    "local activities or SSG-related organisations in this area."
-                ),
-                question_type="short_structured",
+                question_key="surveyor_assessment",
+                prompt_text="9. Surveyor Assessment",
+                question_type="single_choice",
                 visit_stage="visit_1",
-                display_order=8,
-                is_required=True,
-                validation_rules={"multiline": True, "max_length": 1500},
-                options=[],
+                display_order=15,
+                is_required=False,
+                options=_to_options(
+                    (
+                        ("green", "GREEN"),
+                        ("yellow_swap", "YELLOW (SWAP)"),
+                        ("red", "RED"),
+                    )
+                ),
             ),
-        ],
+        ]
+    )
+    questions.sort(key=lambda q: q.display_order)
+    return SurveyVersionCreateRequest(
+        code=MANDREM_TEMPLATE_CODE,
+        title="Mandrem Booth Field Survey (Optional Response Form)",
+        description=(
+            "Single-visit form. Every field is optional. The respondent name is collected only "
+            "with a separate opt-in and is stored on the visit record."
+        ),
+        questions=questions,
     )

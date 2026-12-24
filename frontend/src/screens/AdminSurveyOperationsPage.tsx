@@ -767,8 +767,12 @@ export function AdminSurveyOperationsPage() {
                     className="hover:bg-mapu-tint/35 cursor-pointer transition-colors"
                   >
                     <td className="mapu-table-td">
-                      {item.elector_name && (
+                      {item.respondent_name ? (
+                        <div className="font-semibold text-mapu-navy">{item.respondent_name}</div>
+                      ) : item.elector_name ? (
                         <div className="font-semibold text-mapu-navy">{item.elector_name}</div>
+                      ) : (
+                        <div className="font-semibold text-mapu-muted">Anonymous respondent</div>
                       )}
                       <div className="flex items-center gap-1.5">
                         <span className="font-mono font-bold text-mapu-navy">

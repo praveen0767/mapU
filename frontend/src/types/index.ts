@@ -1040,6 +1040,7 @@ export interface OperationsSubmissionItem {
   booth_name: string;
   booth_short?: string;
   elector_name?: string | null;
+  respondent_name?: string | null;
   short_address?: string | null;
   assignment_id: string;
   assignment_status: string;

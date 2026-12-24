@@ -229,7 +229,9 @@ def test_single_visit_workflow_completion_validation_idempotency_and_admin_ops(
     )
     assert draft_res.status_code == 200
     reloaded = api_client.get(f"/api/v1/visits/{v1['id']}").json()
-    assert len(reloaded["answers"]) == 1
+    assert len(reloaded["answers"]) == len(sv["questions"])
+    blank_answers = [answer for answer in reloaded["answers"] if answer["text_value"] is None]
+    assert blank_answers
     assert reloaded["respondent_name"] == "Synthetic Respondent"
     assert reloaded["respondent_name_consent_at"] is not None
     assert reloaded["version_lock"] == 2
@@ -322,6 +324,9 @@ def test_single_visit_workflow_completion_validation_idempotency_and_admin_ops(
     admin_detail = api_client.get(f"/api/v1/operations/submissions/{v1['id']}")
     assert admin_detail.status_code == 200, admin_detail.text
     assert admin_detail.json()["respondent_name"] == "Synthetic Respondent"
+    named_search = api_client.get("/api/v1/operations/submissions?q=Synthetic%20Respondent")
+    assert named_search.status_code == 200, named_search.text
+    assert named_search.json()["items"][0]["respondent_name"] == "Synthetic Respondent"
     ops = api_client.get(
         f"/api/v1/operations/summary?constituency_id={c['id']}&survey_version_id={sv['id']}"
     ).json()

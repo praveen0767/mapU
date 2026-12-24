@@ -287,14 +287,23 @@ def test_survey_to_admin_operations_e2e_workflow_and_security(
     q_gov_id, q_gov_opts = q_lookup["community_government_sentiment"]
     q_cls_id, q_cls_opts = q_lookup["voter_classification"]
 
-    # Invalid submission: missing required fields
-    missing_res = api_client.post(
-        f"/api/v1/visits/{v1_id}/submit",
-        headers={"X-CSRF-Token": fw_csrf, "Idempotency-Key": str(uuid4())},
+    # Every configured response row is saved as NULL when the field is left blank.
+    blank_draft = api_client.put(
+        f"/api/v1/visits/{v1_id}/draft",
+        headers={"X-CSRF-Token": fw_csrf},
         json={"version_lock": v1_lock, "answers": []},
     )
-    assert missing_res.status_code == 422
-    assert missing_res.json()["code"] == "MISSING_REQUIRED_ANSWERS"
+    assert blank_draft.status_code == 200, blank_draft.text
+    blank_answers = blank_draft.json()["answers"]
+    assert len(blank_answers) == len(q_lookup)
+    assert all(
+        answer["text_value"] is None
+        and answer["numeric_value"] is None
+        and answer["yes_no_value"] is None
+        and answer["option_ids"] == []
+        for answer in blank_answers
+    )
+    v1_lock = blank_draft.json()["version_lock"]
 
     # Invalid submission: duplicate first & second priority
     dup_prio = api_client.post(

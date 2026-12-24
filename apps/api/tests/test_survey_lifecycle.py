@@ -350,8 +350,11 @@ def test_end_to_end_two_visit_and_refusal_workflows(
 
     # Resume draft recovers saved answer
     resumed = api_client.get(f"/api/v1/visits/{v1['id']}").json()
-    assert len(resumed["answers"]) == 1
-    assert resumed["answers"][0]["question_id"] == q1["id"]
+    assert len(resumed["answers"]) == 2
+    resumed_by_id = {answer["question_id"]: answer for answer in resumed["answers"]}
+    assert resumed_by_id[q1["id"]]["option_ids"]
+    assert resumed_by_id[q2["id"]]["option_ids"] == []
+    assert resumed_by_id[q2["id"]]["text_value"] is None
 
     # Submit Visit 1 with both required Visit 1 answers & Idempotency-Key
     idem_v1 = f"idem-v1-{uuid4()}"

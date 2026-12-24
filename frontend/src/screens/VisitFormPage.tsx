@@ -39,22 +39,6 @@ import type {
   VisitSubmitReceipt,
 } from '../types';
 
-function isQuestionAnswered(q: Question, ans: AnswerPayload | undefined): boolean {
-  if (!ans) return false;
-  if (q.question_type === 'single_choice') return ans.option_ids.length === 1;
-  if (q.question_type === 'multiple_choice') {
-    const minSel =
-      typeof q.validation_rules?.min_selections === 'number'
-        ? q.validation_rules.min_selections
-        : 1;
-    return ans.option_ids.length >= Math.max(1, minSel);
-  }
-  if (q.question_type === 'yes_no') return ans.yes_no_value !== null;
-  if (q.question_type === 'numeric') return ans.numeric_value !== null;
-  if (q.question_type === 'short_structured') return Boolean(ans.text_value?.trim());
-  return false;
-}
-
 export function VisitFormPage() {
   const { t } = useLocale();
   const params = useParams<{ assignmentId: string; visitNumber: string }>();
@@ -188,16 +172,7 @@ export function VisitFormPage() {
     return conflicts;
   }, [stageQuestions, selectedCodeByQuestionKey]);
 
-  const missingQuestionIds = useMemo(() => {
-    const missing = new Set<string>();
-    for (const q of stageQuestions) {
-      if (!q.is_required || !q.id) continue;
-      if (!isQuestionAnswered(q, answersMap[q.id])) {
-        missing.add(q.id);
-      }
-    }
-    return missing;
-  }, [stageQuestions, answersMap]);
+  const missingQuestionIds = useMemo(() => new Set<string>(), []);
 
   const handleSaveDraft = async () => {
     if (!visit || saveState === 'saving') return;
@@ -455,7 +430,7 @@ export function VisitFormPage() {
                     setRespondentName(event.target.value);
                     setSaveState('unsaved');
                   }}
-                  placeholder="Enter name only if the respondent agrees"
+                  placeholder={t('mobileSurvey.respondentNamePlaceholder')}
                   className="h-11 w-full rounded-lg border border-mapu-border bg-white px-3 text-base font-normal text-mapu-text disabled:bg-slate-50 disabled:text-mapu-muted"
                 />
               </label>
