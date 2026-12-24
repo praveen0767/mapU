@@ -912,6 +912,14 @@ export function AdminSurveyOperationsPage() {
             <div className="rounded-lg border border-mapu-border bg-mapu-canvas/60 p-4 grid grid-cols-2 gap-3">
               <div>
                 <div className="text-[10px] font-semibold uppercase text-mapu-muted">
+                  Voter Name (separate consent)
+                </div>
+                <div className="font-semibold text-mapu-navy mt-0.5">
+                  {detail.respondent_name || 'Not provided'}
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] font-semibold uppercase text-mapu-muted">
                   Submission Visit ID
                 </div>
                 <div className="font-mono text-mapu-navy mt-0.5 break-all">{detail.visit_id}</div>

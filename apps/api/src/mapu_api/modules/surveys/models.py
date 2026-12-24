@@ -48,6 +48,10 @@ class Visit(Base):
     status: Mapped[str] = mapped_column(String(24), default="draft")
     version_lock: Mapped[int] = mapped_column(Integer, default=1)
     consented_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    respondent_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    respondent_name_consent_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
     last_saved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
     submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

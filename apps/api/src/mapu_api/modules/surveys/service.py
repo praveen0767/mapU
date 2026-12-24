@@ -154,6 +154,8 @@ def _to_visit_detail(db: Session, visit: Visit, *, include_answers: bool) -> Vis
         assignment_id=visit.assignment_id,
         survey_version_id=visit.survey_version_id,
         consent_version_id=visit.consent_version_id,
+        respondent_name=visit.respondent_name,
+        respondent_name_consent_at=visit.respondent_name_consent_at,
         visit_number=visit.visit_number,
         status=visit.status,
         version_lock=visit.version_lock,
@@ -497,6 +499,8 @@ def save_visit_draft(
     authorized_booths: set[UUID],
     version_lock: int,
     answers: list[AnswerIn],
+    respondent_name: str | None,
+    respondent_name_consent: bool,
     request_id: str,
 ) -> VisitDetailOut:
     visit = _load_visit_with_responses(db, visit_id)
@@ -518,6 +522,9 @@ def save_visit_draft(
 
     questions_map = _load_survey_questions_map(db, visit.survey_version_id)
     _validate_and_apply_answers(db, visit=visit, questions_map=questions_map, answers=answers)
+    _apply_respondent_name(
+        visit, respondent_name=respondent_name, consent_given=respondent_name_consent
+    )
 
     visit.version_lock += 1
     visit.last_saved_at = datetime.now(UTC)
@@ -592,6 +599,24 @@ def _has_complete_answer(q: Question, resp: Response | None) -> bool:
     return False
 
 
+def _apply_respondent_name(
+    visit: Visit, *, respondent_name: str | None, consent_given: bool
+) -> None:
+    """Keep respondent identity optional and only persist it after its separate opt-in."""
+    cleaned = respondent_name.strip() if respondent_name else ""
+    if cleaned and not consent_given:
+        raise AppError(
+            422,
+            "RESPONDENT_NAME_CONSENT_REQUIRED",
+            "Explicit consent is required before saving a respondent name.",
+        )
+    visit.respondent_name = (cleaned or None) if consent_given else None
+    if consent_given and visit.respondent_name_consent_at is None:
+        visit.respondent_name_consent_at = datetime.now(UTC)
+    elif not consent_given:
+        visit.respondent_name_consent_at = None
+
+
 def submit_visit(
     db: Session,
     *,
@@ -600,6 +625,8 @@ def submit_visit(
     authorized_booths: set[UUID],
     version_lock: int | None,
     answers: list[AnswerIn] | None,
+    respondent_name: str | None,
+    respondent_name_consent: bool,
     idempotency_key: str | None,
     request_id: str,
 ) -> Visit:
@@ -625,6 +652,9 @@ def submit_visit(
         )
 
     questions_map = _load_survey_questions_map(db, visit.survey_version_id)
+    _apply_respondent_name(
+        visit, respondent_name=respondent_name, consent_given=respondent_name_consent
+    )
     if answers is not None:
         _validate_and_apply_answers(db, visit=visit, questions_map=questions_map, answers=answers)
         db.flush()
@@ -1370,6 +1400,7 @@ def get_operations_submission_detail(
         booth_name=booth.display_name,
         booth_short=format_short_booth_address(booth.code, booth.display_name),
         elector_name=format_voter_name(elector_obj.full_name) if elector_obj else None,
+        respondent_name=visit.respondent_name if allowed_booths is None else None,
         short_address=(
             format_short_elector_address(
                 elector_obj.house_no, elector_obj.section_name, elector_obj.address

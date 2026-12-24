@@ -216,6 +216,8 @@ export interface VisitDetail {
   assignment_id: string;
   survey_version_id: string;
   consent_version_id: string;
+  respondent_name: string | null;
+  respondent_name_consent_at: string | null;
   visit_number: 1 | 2;
   status: 'draft' | 'submitted';
   version_lock: number;
@@ -1101,6 +1103,7 @@ export interface OperationsSubmissionDetail {
   booth_name: string;
   booth_short?: string;
   elector_name?: string | null;
+  respondent_name: string | null;
   short_address?: string | null;
   assignment_id: string;
   assignment_status: string;

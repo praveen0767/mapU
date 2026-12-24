@@ -122,6 +122,8 @@ def save_draft(
         authorized_booths=authorized_booths,
         version_lock=payload.version_lock,
         answers=payload.answers,
+        respondent_name=payload.respondent_name,
+        respondent_name_consent=payload.respondent_name_consent,
         request_id=get_request_id(request),
     )
 
@@ -160,6 +162,8 @@ def submit_visit_endpoint(
         authorized_booths=authorized_booths,
         version_lock=payload.version_lock,
         answers=payload.answers,
+        respondent_name=payload.respondent_name,
+        respondent_name_consent=payload.respondent_name_consent,
         idempotency_key=idempotency_key,
         request_id=get_request_id(request),
     )

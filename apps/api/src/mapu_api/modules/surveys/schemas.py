@@ -46,11 +46,15 @@ class VisitStartRequest(BaseModel):
 class VisitDraftSaveRequest(BaseModel):
     version_lock: int = Field(ge=1)
     answers: list[AnswerIn]
+    respondent_name: str | None = Field(default=None, max_length=200)
+    respondent_name_consent: bool = False
 
 
 class VisitSubmitRequest(BaseModel):
     version_lock: int | None = Field(default=None, ge=1)
     answers: list[AnswerIn] | None = None
+    respondent_name: str | None = Field(default=None, max_length=200)
+    respondent_name_consent: bool = False
 
 
 class VisitDetailOut(BaseModel):
@@ -71,6 +75,8 @@ class VisitDetailOut(BaseModel):
     assignment_id: UUID
     survey_version_id: UUID
     consent_version_id: UUID
+    respondent_name: str | None = None
+    respondent_name_consent_at: datetime | None = None
     visit_number: int
     status: str
     version_lock: int

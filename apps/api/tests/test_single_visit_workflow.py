@@ -172,6 +172,7 @@ def test_single_visit_workflow_completion_validation_idempotency_and_admin_ops(
     assert v1["requires_visit_2"] is False
     assert v1["elector_name"] == "Synthetic Test Elector"
     assert v1["short_address"]
+    assert v1["respondent_name"] is None
 
     q_by_key = {q["question_key"]: q for q in sv["questions"]}
     opt_by_key = {k: {o["option_code"]: o["id"] for o in q["options"]} for k, q in q_by_key.items()}
@@ -196,12 +197,28 @@ def test_single_visit_workflow_completion_validation_idempotency_and_admin_ops(
     )
     assert dup_res.status_code == 422
 
-    # 5. Save partial draft & reload -> survives resumption
+    # Name is rejected until its separate, optional consent is recorded.
+    name_without_consent = api_client.put(
+        f"/api/v1/visits/{v1['id']}/draft",
+        headers={"X-CSRF-Token": fw_csrf},
+        json={
+            "version_lock": v1["version_lock"],
+            "answers": [],
+            "respondent_name": "Synthetic Respondent",
+            "respondent_name_consent": False,
+        },
+    )
+    assert name_without_consent.status_code == 422
+    assert name_without_consent.json()["code"] == "RESPONDENT_NAME_CONSENT_REQUIRED"
+
+    # 5. Save partial draft & reload -> answers and separately consented name survive.
     draft_res = api_client.put(
         f"/api/v1/visits/{v1['id']}/draft",
         headers={"X-CSRF-Token": fw_csrf},
         json={
             "version_lock": v1["version_lock"],
+            "respondent_name": "Synthetic Respondent",
+            "respondent_name_consent": True,
             "answers": [
                 {
                     "question_id": q_by_key["major_community_issues"]["id"],
@@ -213,6 +230,8 @@ def test_single_visit_workflow_completion_validation_idempotency_and_admin_ops(
     assert draft_res.status_code == 200
     reloaded = api_client.get(f"/api/v1/visits/{v1['id']}").json()
     assert len(reloaded["answers"]) == 1
+    assert reloaded["respondent_name"] == "Synthetic Respondent"
+    assert reloaded["respondent_name_consent_at"] is not None
     assert reloaded["version_lock"] == 2
 
     # 6. Submit all 7 answers -> completes workflow in ONE visit!
@@ -250,7 +269,12 @@ def test_single_visit_workflow_completion_validation_idempotency_and_admin_ops(
     sub = api_client.post(
         f"/api/v1/visits/{v1['id']}/submit",
         headers={"X-CSRF-Token": fw_csrf, "Idempotency-Key": idem},
-        json={"version_lock": reloaded["version_lock"], "answers": full_answers},
+        json={
+            "version_lock": reloaded["version_lock"],
+            "answers": full_answers,
+            "respondent_name": "Synthetic Respondent",
+            "respondent_name_consent": True,
+        },
     )
     assert sub.status_code == 200, sub.text
     receipt = sub.json()
@@ -291,9 +315,13 @@ def test_single_visit_workflow_completion_validation_idempotency_and_admin_ops(
         ).status_code
         == 403
     )
+    assert api_client.get(f"/api/v1/operations/submissions/{v1['id']}").status_code == 403
 
     # Admin Operations & Booth Operations reflect single-visit COMPLETED (not VISIT_2_PENDING)
     _login(admin.email)
+    admin_detail = api_client.get(f"/api/v1/operations/submissions/{v1['id']}")
+    assert admin_detail.status_code == 200, admin_detail.text
+    assert admin_detail.json()["respondent_name"] == "Synthetic Respondent"
     ops = api_client.get(
         f"/api/v1/operations/summary?constituency_id={c['id']}&survey_version_id={sv['id']}"
     ).json()

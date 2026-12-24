@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { apiRequest, ApiError } from '../api/client';
 import {
+  getPendingSubmission,
   removePendingSubmission,
   savePendingSubmission,
 } from '../lib/offlineQueue';
@@ -65,6 +66,8 @@ export function VisitFormPage() {
   const [survey, setSurvey] = useState<SurveyVersionDetail | null>(null);
   const [receipt, setReceipt] = useState<VisitSubmitReceipt | null>(null);
   const [answersMap, setAnswersMap] = useState<Record<string, AnswerPayload>>({});
+  const [respondentName, setRespondentName] = useState('');
+  const [respondentNameConsent, setRespondentNameConsent] = useState(false);
   const [stepIdx, setStepIdx] = useState(0); // 0..N-1 = question index, N = review screen
   const [saveState, setSaveState] = useState<SaveIndicatorState>('idle');
   const [loading, setLoading] = useState(true);
@@ -92,6 +95,11 @@ export function VisitFormPage() {
         }),
       });
       setVisit(v);
+      const pending = await getPendingSubmission(v.id);
+      setRespondentName(pending?.respondentName ?? v.respondent_name ?? '');
+      setRespondentNameConsent(
+        pending?.respondentNameConsent ?? Boolean(v.respondent_name_consent_at)
+      );
       const [sv, photos] = await Promise.all([
         apiRequest<SurveyVersionDetail>(`/questionnaires/${v.survey_version_id}`),
         apiRequest<VisitEvidencePhoto[]>(`/visits/${v.id}/evidence`).catch(() => []),
@@ -104,7 +112,7 @@ export function VisitFormPage() {
         initial[a.question_id] = a;
       }
       setAnswersMap(initial);
-      setSaveState(v.answers.length > 0 ? 'saved' : 'idle');
+      setSaveState(v.answers.length > 0 || Boolean(v.respondent_name) ? 'saved' : 'idle');
       setStepIdx(0);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : tRef.current('mobileSurvey.networkError'));
@@ -205,6 +213,8 @@ export function VisitFormPage() {
         body: JSON.stringify({
           version_lock: visit.version_lock,
           answers: buildAnswersList(),
+          respondent_name: respondentName,
+          respondent_name_consent: respondentNameConsent,
         }),
       });
       setVisit(updated);
@@ -270,6 +280,8 @@ export function VisitFormPage() {
       versionLock: visit.version_lock,
       idempotencyKey,
       answers: answersPayload,
+      respondentName,
+      respondentNameConsent,
       status: 'pending_sync',
       updatedAt: new Date().toISOString(),
     });
@@ -280,6 +292,8 @@ export function VisitFormPage() {
         body: JSON.stringify({
           version_lock: visit.version_lock,
           answers: answersPayload,
+          respondent_name: respondentName,
+          respondent_name_consent: respondentNameConsent,
         }),
       });
       await removePendingSubmission(visit.id);
@@ -294,6 +308,8 @@ export function VisitFormPage() {
         versionLock: visit.version_lock,
         idempotencyKey,
         answers: answersPayload,
+        respondentName,
+        respondentNameConsent,
         status: 'failed',
         lastError: msg,
         updatedAt: new Date().toISOString(),
@@ -405,6 +421,45 @@ export function VisitFormPage() {
           />
         ) : visit && survey ? (
           <>
+            <section className="rounded-xl border border-mapu-border bg-white p-4 space-y-3">
+              <div>
+                <h2 className="text-base font-bold text-mapu-navy">
+                  {t('mobileSurvey.respondentName')}
+                </h2>
+                <p className="mt-1 text-xs leading-relaxed text-mapu-muted">
+                  {t('mobileSurvey.respondentNameHelp')}
+                </p>
+              </div>
+              <label className="flex items-start gap-2 text-sm text-mapu-text">
+                <input
+                  type="checkbox"
+                  checked={respondentNameConsent}
+                  onChange={(event) => {
+                    const accepted = event.target.checked;
+                    setRespondentNameConsent(accepted);
+                    if (!accepted) setRespondentName('');
+                    setSaveState('unsaved');
+                  }}
+                  className="mt-0.5 rounded border-mapu-border"
+                />
+                <span>{t('mobileSurvey.respondentNameConsent')}</span>
+              </label>
+              <label className="block space-y-1.5 text-xs font-semibold text-mapu-navy">
+                <span>{t('mobileSurvey.respondentName')}</span>
+                <input
+                  type="text"
+                  maxLength={200}
+                  value={respondentName}
+                  disabled={!respondentNameConsent}
+                  onChange={(event) => {
+                    setRespondentName(event.target.value);
+                    setSaveState('unsaved');
+                  }}
+                  placeholder="Enter name only if the respondent agrees"
+                  className="h-11 w-full rounded-lg border border-mapu-border bg-white px-3 text-base font-normal text-mapu-text disabled:bg-slate-50 disabled:text-mapu-muted"
+                />
+              </label>
+            </section>
             {visit.elector_name && (
               <div className="bg-white rounded-xl border border-mapu-navy/20 px-3.5 py-2.5 flex items-start justify-between gap-2">
                 <div className="min-w-0">

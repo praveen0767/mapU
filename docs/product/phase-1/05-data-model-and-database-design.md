@@ -1,6 +1,6 @@
 # 05 — Data model and database design
 
-Proposed PostgreSQL normalized model; no migration created. UUID random IDs; UTC `timestamptz`; FK and check constraints. Never store voter identity or household address/name/phone. A household reference is random and pseudonymous; linkage and field context can still re-identify people.
+Proposed PostgreSQL normalized model; no migration created. UUID random IDs; UTC `timestamptz`; FK and check constraints. Household references remain random and pseudonymous. Respondent name is an optional visit field and may be stored only with a separate, timestamped respondent opt-in; no EPIC number, household address, or phone number is collected as respondent identity.
 
 ```mermaid
 erDiagram
@@ -33,7 +33,7 @@ erDiagram
 | survey_versions | UUID, version, status, published_at; unique version; published immutable by service/trigger |
 | questions | UUID, version FK, type, required, order; unique `(version_id,order)` |
 | question_options | UUID, question FK, stable code/label/order; unique `(question_id,code)` |
-| visits | UUID; reference, coordinator, assignment snapshot FK, version, visit_number 1/2, status, consent outcome/time, started/submitted; unique `(reference_id,visit_number)`; check status |
+| visits | UUID; reference, coordinator, assignment snapshot FK, version, visit_number 1/2, status, consent outcome/time, optional `respondent_name` and `respondent_name_consent_at`, started/submitted; unique `(reference_id,visit_number)`; check status |
 | responses | UUID, visit/question FK, structured scalar; unique `(visit_id,question_id)`; no free text by default |
 | response_selected_options | response/option FKs, composite unique; validate option's question via composite FK or service constraint |
 | audit_events | append-only id, actor, action, object type/id, time, request correlation, limited metadata; never answer payload |

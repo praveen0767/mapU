@@ -8,6 +8,8 @@ export interface PendingSubmission {
   versionLock: number;
   idempotencyKey: string;
   answers: AnswerPayload[];
+  respondentName?: string;
+  respondentNameConsent?: boolean;
   status: PendingSyncStatus;
   lastError?: string;
   updatedAt: string;
