@@ -38,6 +38,7 @@ from mapu_api.modules.organisation.models import (
 )
 from mapu_api.modules.questionnaires.models import Question, QuestionOption, SurveyVersion
 from mapu_api.modules.reports.daily_export import (
+    _consent_eligibility,
     _voter_record_status,
     build_daily_survey_workbook,
 )
@@ -371,6 +372,31 @@ def test_report_export_end_to_end_security_suppression_audit_and_determinism(
 
     csrf = _login(api_client, researcher.email)
 
+    daily_export = api_client.get(
+        "/api/v1/reports/daily-survey-export",
+        params={
+            "period_start": now.date().isoformat(),
+            "period_end": now.date().isoformat(),
+            "survey_version_id": str(survey.id),
+        },
+    )
+    assert daily_export.status_code == 200
+    assert daily_export.headers["content-type"].startswith(XLSX_MIME)
+    assert daily_export.headers["content-disposition"].startswith("attachment;")
+    assert daily_export.headers["cache-control"] == "no-store"
+    assert daily_export.headers["x-content-type-options"] == "nosniff"
+    daily_workbook = load_workbook(BytesIO(daily_export.content))
+    assert "Elector Validation" in daily_workbook.sheetnames
+    daily_response_text = " ".join(
+        str(cell.value)
+        for sheet_name in ("Master Survey Responses", "Response Detail", "Visit Metadata")
+        for row in daily_workbook[sheet_name].iter_rows()
+        for cell in row
+        if cell.value is not None
+    )
+    assert "Elector ID" not in daily_response_text
+    assert "Assignment ID" not in daily_response_text
+
     # Drive status explicitly pending_configuration
     ds = api_client.get("/api/v1/reports/drive-status")
     assert ds.status_code == 200
@@ -584,6 +610,7 @@ def test_master_export_has_ten_synthetic_voter_rows_and_downloadable_workbook(
     workbook = load_workbook(BytesIO(xlsx_bytes))
     assert workbook.sheetnames == [
         "Master Survey Responses",
+        "Elector Validation",
         "Visit Metadata",
         "Response Detail",
         "Data Quality",
@@ -595,24 +622,36 @@ def test_master_export_has_ten_synthetic_voter_rows_and_downloadable_workbook(
         "Data Dictionary",
     ]
     master = workbook["Master Survey Responses"]
-    assert master["A1"].value == "Voter Name"
-    assert master["B1"].value == "Voter Record Status"
+    assert master["A1"].value == "Anonymous Visit Reference"
+    assert master["B1"].value == "Consent Eligibility"
     assert master["C1"].value == "Booth Number"
-    assert master["D1"].value == "Electoral Serial Number"
-    assert master["E1"].value == "Which service needs attention?"
-    assert master["B2"].value == "GREEN — Exact voter ID, booth, and serial verified"
-    assert master["E2"].value == "Roads"
+    assert master["D1"].value == "Which service needs attention?"
+    assert master["B2"].value == "ELIGIBLE — Explicitly granted"
+    assert master["D2"].value == "Roads"
     assert master.max_row == 11
-    assert {master.cell(row, 1).value for row in range(2, 12)} == {
+    assert all(master.cell(row, 1).value for row in range(2, 12))
+    validation = workbook["Elector Validation"]
+    assert validation["A1"].value == "Voter Name"
+    assert validation["B1"].value == "Voter Record Status"
+    assert {validation.cell(row, 1).value for row in range(2, 12)} == {
         f"Synthetic Voter {suffix}-{serial:02d}" for serial in range(1, 11)
     }
     assert counts["total_visits"] == counts["submitted_visits"] == 10
     assert counts["matched_voter_links"] == 10
-    assert len(master.conditional_formatting["B2:B11"]) == 4
+    assert len(validation.conditional_formatting["B2:B11"]) == 4
     quality_summary = workbook["Data Quality Summary"]
     assert quality_summary["A2"].value == "Matched"
     assert quality_summary["B2"].value == 10
-    assert workbook["Response Detail"]["G2"].value == "Roads"
+    assert workbook["Response Detail"]["E2"].value == "Roads"
+    response_sheet_text = " ".join(
+        str(cell.value)
+        for sheet_name in ("Master Survey Responses", "Response Detail", "Visit Metadata")
+        for row in workbook[sheet_name].iter_rows()
+        for cell in row
+        if cell.value is not None
+    )
+    assert "Synthetic Voter" not in response_sheet_text
+    assert "Elector ID" not in " ".join(str(cell.value) for cell in master[1])
 
     artifact_dir = Path(__file__).resolve().parents[3] / "artifacts"
     artifact_dir.mkdir(exist_ok=True)
@@ -654,6 +693,17 @@ def test_voter_record_status_for_booths_37_38_and_40(db_session: Session) -> Non
     )
     db_session.add_all([survey, consent_version])
     db_session.flush()
+    question = Question(
+        survey_version_id=survey.id,
+        question_key="civic_issue",
+        prompt_text="What civic issue was raised?",
+        question_type="short_structured",
+        visit_stage="visit_1",
+        display_order=1,
+        is_required=False,
+    )
+    db_session.add(question)
+    db_session.flush()
 
     voter37 = BoothElector(
         booth_id=booths[37].id,
@@ -675,7 +725,7 @@ def test_voter_record_status_for_booths_37_38_and_40(db_session: Session) -> Non
     cases = [
         (37, "matched", voter37, "completed", "granted"),
         (38, "ambiguous", voter37, "completed", "granted"),
-        (38, "unmatched", None, "completed", "granted"),
+        (38, "unmatched", None, "completed", None),
         (40, "ineligible", voter40, "completed", "declined"),
     ]
     for booth_number, case_name, elector, _household_status, consent_outcome in cases:
@@ -694,21 +744,22 @@ def test_voter_record_status_for_booths_37_38_and_40(db_session: Session) -> Non
             elector_id=elector.id if elector else None,
             field_worker_id=worker.id,
             assigned_by=worker.id,
-            status="completed",
+            status="declined" if consent_outcome == "declined" else "completed",
             valid_from=now,
         )
         db_session.add(assignment)
         db_session.flush()
-        db_session.add(
-            ConsentDisposition(
-                assignment_id=assignment.id,
-                household_reference_id=household.id,
-                consent_version_id=consent_version.id,
-                field_worker_id=worker.id,
-                outcome=consent_outcome,
-                recorded_at=now,
+        if consent_outcome is not None:
+            db_session.add(
+                ConsentDisposition(
+                    assignment_id=assignment.id,
+                    household_reference_id=household.id,
+                    consent_version_id=consent_version.id,
+                    field_worker_id=worker.id,
+                    outcome=consent_outcome,
+                    recorded_at=now,
+                )
             )
-        )
         visit = Visit(
             household_reference_id=household.id,
             assignment_id=assignment.id,
@@ -723,12 +774,16 @@ def test_voter_record_status_for_booths_37_38_and_40(db_session: Session) -> Non
             submitted_at=now,
         )
         db_session.add(visit)
+        db_session.flush()
+        db_session.add(
+            Response(visit_id=visit.id, question_id=question.id, text_value="Synthetic civic issue")
+        )
     db_session.flush()
 
     expected = {
         37: {"GREEN — Exact voter ID, booth, and serial verified"},
         38: {"YELLOW — Booth or serial mismatch", "YELLOW — Missing voter linkage"},
-        40: {"RED — Consent declined"},
+        40: {"RED — Consent explicitly declined"},
     }
     for booth_number, expected_statuses in expected.items():
         content, _counts = build_daily_survey_workbook(
@@ -740,8 +795,9 @@ def test_voter_record_status_for_booths_37_38_and_40(db_session: Session) -> Non
         workbook = load_workbook(BytesIO(content))
         master = workbook["Master Survey Responses"]
         assert master["C1"].value == "Booth Number"
+        validation = workbook["Elector Validation"]
         assert {
-            master.cell(row, 2).value for row in range(2, master.max_row + 1)
+            validation.cell(row, 2).value for row in range(2, validation.max_row + 1)
         } == expected_statuses
         summary = workbook["Data Quality Summary"]
         counts_by_status = {
@@ -749,11 +805,33 @@ def test_voter_record_status_for_booths_37_38_and_40(db_session: Session) -> Non
             for row in range(2, summary.max_row + 1)
         }
         expected_counts = {
-            37: {"Matched": 1, "Unmatched": 0, "Ambiguous": 0, "Consent-ineligible": 0},
-            38: {"Matched": 0, "Unmatched": 1, "Ambiguous": 1, "Consent-ineligible": 0},
-            40: {"Matched": 0, "Unmatched": 0, "Ambiguous": 0, "Consent-ineligible": 1},
+            37: {"Matched": 1, "Unmatched": 0, "Ambiguous": 0},
+            38: {"Matched": 0, "Unmatched": 1, "Ambiguous": 1},
+            40: {"Matched": 0, "Unmatched": 0, "Ambiguous": 0},
         }[booth_number]
         assert {key: counts_by_status[key] for key in expected_counts} == expected_counts
+        assert counts_by_status["Consent-ineligible"] == (1 if booth_number == 40 else 0)
+        assert counts_by_status["Consent not verified"] == (1 if booth_number == 38 else 0)
+        detail = workbook["Response Detail"]
+        if booth_number == 37:
+            assert detail["E2"].value == "Synthetic civic issue"
+            assert master["B2"].value == "ELIGIBLE — Explicitly granted"
+        else:
+            withheld_rows = [
+                row
+                for row in range(2, detail.max_row + 1)
+                if detail.cell(row, 9).value.startswith("WITHHELD")
+            ]
+            assert withheld_rows
+            assert all(detail.cell(row, 5).value in (None, "") for row in withheld_rows)
+            if booth_number == 38:
+                assert any(
+                    detail.cell(row, 9).value == "INCLUDED — Granted consent"
+                    and detail.cell(row, 5).value == "Synthetic civic issue"
+                    for row in range(2, detail.max_row + 1)
+                )
+        if booth_number == 40:
+            assert master["B2"].value == "INELIGIBLE — Explicitly declined"
 
 
 def test_voter_record_status_marks_unavailable_source_grey() -> None:
@@ -790,3 +868,35 @@ def test_voter_record_status_marks_booth_and_duplicate_serial_ambiguity() -> Non
     status, category = _voter_record_status(assignment, elector, None, None, duplicate_serial=True)
     assert status == "YELLOW — Booth or serial mismatch"
     assert category == "ambiguous"
+
+    assignment.booth_id = elector_booth_id
+    household = HouseholdReference(booth_id=uuid4(), status="completed")
+    status, category = _voter_record_status(assignment, elector, household, None)
+    assert status == "YELLOW — Booth or serial mismatch"
+    assert category == "ambiguous"
+
+
+def test_consent_eligibility_requires_explicit_grant() -> None:
+    assignment = Assignment(booth_id=uuid4(), status="completed")
+    household = HouseholdReference(booth_id=assignment.booth_id, status="completed")
+    assert _consent_eligibility(assignment, household, None) == (
+        "NOT VERIFIED — Consent record missing",
+        False,
+    )
+
+    granted = ConsentDisposition(outcome="granted")
+    assert _consent_eligibility(assignment, household, granted) == (
+        "ELIGIBLE — Explicitly granted",
+        True,
+    )
+    declined = ConsentDisposition(outcome="declined")
+    assert _consent_eligibility(assignment, household, declined) == (
+        "INELIGIBLE — Explicitly declined",
+        False,
+    )
+
+    household.status = "inactive"
+    assert _consent_eligibility(assignment, household, granted) == (
+        "INELIGIBLE — Assignment or household state",
+        False,
+    )
