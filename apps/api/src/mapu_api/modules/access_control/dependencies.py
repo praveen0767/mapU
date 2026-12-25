@@ -6,6 +6,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from mapu_api.core.errors import AppError
+from mapu_api.modules.access_control.policy import ROLE_FIELD_WORKER
+from mapu_api.modules.assignments.models import BoothDailyAssignment
 from mapu_api.modules.identity.dependencies import AuthContext, get_current_auth
 from mapu_api.modules.organisation.models import Booth
 
@@ -35,8 +37,6 @@ def get_authorized_constituency_ids(auth: AuthContext) -> set[UUID]:
 
 
 def get_authorized_booth_ids(db: Session, auth: AuthContext) -> set[UUID]:
-    if not auth.scopes:
-        return set()
     explicit_booths: set[UUID] = set()
     constituency_wide: set[UUID] = set()
     for grant in auth.scopes:
@@ -49,6 +49,17 @@ def get_authorized_booth_ids(db: Session, auth: AuthContext) -> set[UUID]:
     if constituency_wide:
         rows = db.scalars(select(Booth.id).where(Booth.constituency_id.in_(constituency_wide)))
         authorized.update(rows)
+    # An administrator's active daily booth assignment is itself a scoped grant for
+    # that surveyor. Requiring a second UserGeographicScope row made assigned booths
+    # visible on My Day but rejected when starting the survey or recording consent.
+    if ROLE_FIELD_WORKER in auth.roles:
+        assigned_booths = db.scalars(
+            select(BoothDailyAssignment.booth_id).where(
+                BoothDailyAssignment.field_worker_id == auth.user.id,
+                BoothDailyAssignment.status != "cancelled",
+            )
+        )
+        authorized.update(assigned_booths)
     return authorized
 
 
