@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from io import BytesIO
 from uuid import uuid4
 
@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from mapu_api.core.security import hash_password
 from mapu_api.modules.access_control.policy import (
+    ROLE_ADMIN,
     ROLE_AUDITOR,
     ROLE_COORDINATOR,
     ROLE_FIELD_WORKER,
@@ -396,6 +397,33 @@ def test_report_export_end_to_end_security_suppression_audit_and_determinism(
     )
     assert "Elector ID" not in daily_response_text
     assert "Assignment ID" not in daily_response_text
+    outside_scope = api_client.get(
+        "/api/v1/reports/daily-survey-export",
+        params={"booth_id": str(b2.id)},
+    )
+    assert outside_scope.status_code == 403
+    invalid_daily_period = api_client.get(
+        "/api/v1/reports/daily-survey-export",
+        params={
+            "period_start": (now.date() + timedelta(days=1)).isoformat(),
+            "period_end": now.date().isoformat(),
+        },
+    )
+    assert invalid_daily_period.status_code == 422
+
+    admin = _seed_user(db_session, ROLE_ADMIN)
+    db_session.commit()
+    _login(api_client, admin.email)
+    admin_daily_export = api_client.get(
+        "/api/v1/reports/daily-survey-export",
+        params={
+            "period_start": now.date().isoformat(),
+            "period_end": now.date().isoformat(),
+            "survey_version_id": str(survey.id),
+        },
+    )
+    assert admin_daily_export.status_code == 200
+    assert admin_daily_export.headers["content-type"].startswith(XLSX_MIME)
 
     # Drive status explicitly pending_configuration
     ds = api_client.get("/api/v1/reports/drive-status")
@@ -484,6 +512,7 @@ def test_report_export_end_to_end_security_suppression_audit_and_determinism(
             ).status_code
             == 403
         )
+        assert api_client.get("/api/v1/reports/daily-survey-export").status_code == 403
 
 
 @pytest.mark.integration
@@ -871,6 +900,12 @@ def test_voter_record_status_marks_booth_and_duplicate_serial_ambiguity() -> Non
 
     assignment.booth_id = elector_booth_id
     household = HouseholdReference(booth_id=uuid4(), status="completed")
+    status, category = _voter_record_status(assignment, elector, household, None)
+    assert status == "YELLOW — Booth or serial mismatch"
+    assert category == "ambiguous"
+
+    household.booth_id = elector_booth_id
+    elector.serial_number = 0
     status, category = _voter_record_status(assignment, elector, household, None)
     assert status == "YELLOW — Booth or serial mismatch"
     assert category == "ambiguous"

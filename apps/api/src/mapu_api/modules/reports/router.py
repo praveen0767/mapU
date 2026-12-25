@@ -189,6 +189,8 @@ def export_daily_survey_xlsx(
     resolved_date = target_date or datetime.now(ZoneInfo("Asia/Kolkata")).date()
     _validate_period(period_start, period_end, "period")
     allowed_booths = None if ROLE_ADMIN in auth.roles else get_authorized_booth_ids(db, auth)
+    if booth_id is not None and allowed_booths is not None and booth_id not in allowed_booths:
+        raise HTTPException(status_code=403, detail="Booth is outside your authorised scope.")
     with _report_export_slot():
         xlsx_bytes, _counts = build_daily_survey_workbook(
             db,
