@@ -15,8 +15,8 @@ from mapu_api.modules.access_control.policy import (
     ROLE_FIELD_WORKER,
     ROLE_RESEARCHER,
 )
-from mapu_api.modules.assignments.models import Assignment, HouseholdReference
-from mapu_api.modules.consent.models import ConsentVersion
+from mapu_api.modules.assignments.models import Assignment, BoothElector, HouseholdReference
+from mapu_api.modules.consent.models import ConsentDisposition, ConsentVersion
 from mapu_api.modules.intelligence.schemas import (
     BoothCoverage,
     CommunityIssuesResponse,
@@ -37,6 +37,7 @@ from mapu_api.modules.organisation.models import (
     UserRole,
 )
 from mapu_api.modules.questionnaires.models import Question, QuestionOption, SurveyVersion
+from mapu_api.modules.reports.daily_export import build_daily_survey_workbook
 from mapu_api.modules.reports.schemas import DriveIntegrationStatusOut
 from mapu_api.modules.reports.service import WORKSHEET_NAMES, AssembledReport
 from mapu_api.modules.reports.xlsx_generator import (
@@ -454,3 +455,152 @@ def test_report_export_end_to_end_security_suppression_audit_and_determinism(
             ).status_code
             == 403
         )
+
+
+@pytest.mark.integration
+def test_master_export_has_ten_synthetic_voter_rows_and_downloadable_workbook(
+    db_session: Session,
+) -> None:
+    """Generate a local synthetic workbook artifact; the fixture rolls back all seed rows."""
+    from pathlib import Path
+
+    from mapu_api.modules.organisation.models import utc_now
+
+    now = utc_now()
+    suffix = uuid4().hex[:6]
+    constituency = Constituency(code=f"SYN-{suffix}", name="Synthetic Export Area", status="active")
+    db_session.add(constituency)
+    db_session.flush()
+    booth = Booth(
+        constituency_id=constituency.id,
+        code=f"SYN-{suffix}",
+        display_name="Synthetic Booth",
+        status="active",
+    )
+    db_session.add(booth)
+    db_session.flush()
+    worker = _seed_user(db_session, ROLE_RESEARCHER)
+    survey = SurveyVersion(
+        code=f"SYN-{suffix}",
+        version_number=1,
+        title="Synthetic Export Survey",
+        status="published",
+        created_by=worker.id,
+    )
+    consent_version = ConsentVersion(
+        version=f"SYN-{suffix}",
+        locale="en",
+        title="Synthetic Consent",
+        notice_text="Synthetic test only.",
+        content_hash="a" * 64,
+    )
+    db_session.add_all([survey, consent_version])
+    db_session.flush()
+    question = Question(
+        survey_version_id=survey.id,
+        question_key="service_priority",
+        prompt_text="Which service needs attention?",
+        question_type="single_choice",
+        visit_stage="visit_1",
+        display_order=1,
+        is_required=True,
+    )
+    db_session.add(question)
+    db_session.flush()
+    option = QuestionOption(
+        question_id=question.id, option_code="roads", option_label="Roads", display_order=1
+    )
+    db_session.add(option)
+    db_session.flush()
+
+    for serial in range(1, 11):
+        elector = BoothElector(
+            booth_id=booth.id,
+            serial_number=serial,
+            full_name=f"Synthetic Voter {suffix}-{serial:02d}",
+            address="Synthetic address",
+            is_synthetic=True,
+        )
+        household = HouseholdReference(
+            booth_id=booth.id,
+            reference_code=f"SYN-{suffix}-{serial:02d}",
+            status="completed",
+            is_synthetic=True,
+            created_by=worker.id,
+        )
+        db_session.add_all([elector, household])
+        db_session.flush()
+        assignment = Assignment(
+            household_reference_id=household.id,
+            booth_id=booth.id,
+            elector_id=elector.id,
+            field_worker_id=worker.id,
+            assigned_by=worker.id,
+            status="completed",
+            valid_from=now,
+        )
+        db_session.add(assignment)
+        db_session.flush()
+        db_session.add(
+            ConsentDisposition(
+                assignment_id=assignment.id,
+                household_reference_id=household.id,
+                consent_version_id=consent_version.id,
+                field_worker_id=worker.id,
+                outcome="granted",
+                recorded_at=now,
+            )
+        )
+        visit = Visit(
+            household_reference_id=household.id,
+            assignment_id=assignment.id,
+            field_worker_id=worker.id,
+            survey_version_id=survey.id,
+            consent_version_id=consent_version.id,
+            visit_number=1,
+            status="submitted",
+            consented_at=now,
+            started_at=now,
+            last_saved_at=now,
+            submitted_at=now,
+        )
+        db_session.add(visit)
+        db_session.flush()
+        response = Response(visit_id=visit.id, question_id=question.id)
+        response.selected_options.append(ResponseSelectedOption(option_id=option.id))
+        db_session.add(response)
+    db_session.flush()
+
+    xlsx_bytes, counts = build_daily_survey_workbook(
+        db_session,
+        booth_id=booth.id,
+        survey_version_id=survey.id,
+        authorized_booth_ids={booth.id},
+        environment_name="synthetic-test",
+    )
+    workbook = load_workbook(BytesIO(xlsx_bytes))
+    assert workbook.sheetnames == [
+        "Master Survey Responses",
+        "Visit Metadata",
+        "Response Detail",
+        "Data Quality",
+        "Executive Summary",
+        "Survey Summary",
+        "Voter Lookup Exceptions",
+        "Diary Backfill Template",
+        "Data Dictionary",
+    ]
+    master = workbook["Master Survey Responses"]
+    assert master["A1"].value == "Voter Name"
+    assert master["B1"].value == "Booth Number"
+    assert master["C1"].value == "Electoral Serial Number"
+    assert master["D1"].value == "Which service needs attention?"
+    assert master.max_row == 11
+    assert {master.cell(row, 1).value for row in range(2, 12)} == {
+        f"Synthetic Voter {suffix}-{serial:02d}" for serial in range(1, 11)
+    }
+    assert counts["total_visits"] == counts["submitted_visits"] == 10
+
+    artifact_dir = Path(__file__).resolve().parents[2] / "artifacts"
+    artifact_dir.mkdir(exist_ok=True)
+    (artifact_dir / "mapU_Master_Survey_Responses_SYNTHETIC.xlsx").write_bytes(xlsx_bytes)

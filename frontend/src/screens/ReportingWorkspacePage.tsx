@@ -45,6 +45,7 @@ export function ReportingWorkspacePage() {
   const [constituencyId, setConstituencyId] = useState('');
   const [dailyDate, setDailyDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [dailyExporting, setDailyExporting] = useState(false);
+  const [masterStatus, setMasterStatus] = useState<'all' | 'draft' | 'submitted'>('all');
   const [boothId, setBoothId] = useState('');
   const [surveyVersionId, setSurveyVersionId] = useState('');
   const [periodStart, setPeriodStart] = useState('');
@@ -186,11 +187,19 @@ export function ReportingWorkspacePage() {
               onClick={async () => {
                 setDailyExporting(true);
                 try {
+                  const params = new URLSearchParams();
+                  if (periodStart) params.set('period_start', periodStart);
+                  if (periodEnd) params.set('period_end', periodEnd);
+                  if (!periodStart && !periodEnd) params.set('target_date', dailyDate);
+                  if (boothId) params.set('booth_id', boothId);
+                  params.set('status', masterStatus);
                   await apiDownloadFile(
-                    `/reports/daily-survey-export?target_date=${encodeURIComponent(dailyDate)}`,
+                    `/reports/daily-survey-export?${params.toString()}`,
                     { method: 'GET' },
-                    `mapU_Survey_Data_${dailyDate}.xlsx`
+                    `mapU_Master_Survey_Responses_${periodStart || periodEnd || dailyDate}.xlsx`
                   );
+                } catch (err) {
+                  setError(err instanceof ApiError ? err.message : 'Failed to download the master survey workbook.');
                 } finally {
                   setDailyExporting(false);
                 }
@@ -198,7 +207,7 @@ export function ReportingWorkspacePage() {
               className="h-9 inline-flex items-center gap-1.5 px-3.5 rounded-md border border-mapu-navy bg-mapu-tint text-mapu-navy text-xs font-semibold hover:bg-mapu-navy hover:text-white disabled:opacity-50"
             >
               <Download className="w-3.5 h-3.5" />
-              <span>{dailyExporting ? 'Exporting…' : 'Daily Survey XLSX'}</span>
+              <span>{dailyExporting ? 'Exporting…' : 'Download Master Survey Excel'}</span>
             </button>
             <button
               type="button"
@@ -221,6 +230,20 @@ export function ReportingWorkspacePage() {
           </>
         }
       />
+
+      <div className="flex items-center gap-3 text-xs text-mapu-navy">
+        <label htmlFor="master-export-status" className="font-semibold">Master export status</label>
+        <select
+          id="master-export-status"
+          value={masterStatus}
+          onChange={(event) => setMasterStatus(event.target.value as 'all' | 'draft' | 'submitted')}
+          className="h-9 rounded-md border border-mapu-border bg-white px-2.5"
+        >
+          <option value="all">All visits</option>
+          <option value="submitted">Submitted only</option>
+          <option value="draft">Draft only</option>
+        </select>
+      </div>
 
       {/* Stitch 4-Tab Navigation */}
       <div className="border-b border-mapu-border flex flex-wrap gap-1">
