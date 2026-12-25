@@ -404,13 +404,21 @@ def _validate_and_apply_answers(
 
         elif q.question_type == "numeric":
             rules = q.validation_rules or {}
-            if ans.numeric_value is not None and "min" in rules and ans.numeric_value < Decimal(str(rules["min"])):
+            if (
+                ans.numeric_value is not None
+                and "min" in rules
+                and ans.numeric_value < Decimal(str(rules["min"]))
+            ):
                 raise AppError(
                     422,
                     "INVALID_ANSWER",
                     f"Question '{q.question_key}' must be >= {rules['min']}.",
                 )
-            if ans.numeric_value is not None and "max" in rules and ans.numeric_value > Decimal(str(rules["max"])):
+            if (
+                ans.numeric_value is not None
+                and "max" in rules
+                and ans.numeric_value > Decimal(str(rules["max"]))
+            ):
                 raise AppError(
                     422,
                     "INVALID_ANSWER",
@@ -420,9 +428,7 @@ def _validate_and_apply_answers(
 
         elif q.question_type == "short_structured" and ans.text_value is not None:
             cleaned = "".join(
-                ch
-                for ch in ans.text_value.strip()
-                if ch >= " " or ch in ("\n", "\r", "\t")
+                ch for ch in ans.text_value.strip() if ch >= " " or ch in ("\n", "\r", "\t")
             )
             max_len = int((q.validation_rules or {}).get("max_length", 2000))
             if len(cleaned) > max_len:
@@ -1205,9 +1211,7 @@ def list_operations_submissions(
         ]
         if allowed_booths is None:
             search_fields.append(Visit.respondent_name.ilike(pattern))
-        base_stmt = base_stmt.where(
-            or_(*search_fields)
-        )
+        base_stmt = base_stmt.where(or_(*search_fields))
 
     total = int(db.scalar(select(func.count()).select_from(base_stmt.subquery())) or 0)
     rows = db.execute(
@@ -1335,11 +1339,7 @@ def get_operations_submission_detail(
             )
         )
 
-    validation_status = (
-        "valid_complete"
-        if visit.status == "submitted"
-        else "incomplete_draft"
-    )
+    validation_status = "valid_complete" if visit.status == "submitted" else "incomplete_draft"
 
     target_ids = [visit.id, assignment.id]
     if consent_disp is not None:
