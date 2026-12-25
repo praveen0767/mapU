@@ -6,7 +6,7 @@ from threading import BoundedSemaphore
 from typing import Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
@@ -175,7 +175,7 @@ def export_daily_survey_xlsx(
     status: Literal["all", "draft", "submitted"] | None = None,
     booth_id: UUID | None = None,
     surveyor_id: UUID | None = None,
-    visit_number: int | None = None,
+    visit_number: int | None = Query(default=None, ge=1, le=2),
     survey_version_id: UUID | None = None,
     auth: AuthContext = Depends(require_permission(PERM_GEOGRAPHY_READ)),
     db: Session = Depends(get_db),
@@ -187,6 +187,7 @@ def export_daily_survey_xlsx(
     from mapu_api.modules.access_control.dependencies import get_authorized_booth_ids
 
     resolved_date = target_date or datetime.now(ZoneInfo("Asia/Kolkata")).date()
+    _validate_period(period_start, period_end, "period")
     allowed_booths = None if ROLE_ADMIN in auth.roles else get_authorized_booth_ids(db, auth)
     with _report_export_slot():
         xlsx_bytes, _counts = build_daily_survey_workbook(
