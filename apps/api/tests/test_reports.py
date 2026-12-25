@@ -37,7 +37,10 @@ from mapu_api.modules.organisation.models import (
     UserRole,
 )
 from mapu_api.modules.questionnaires.models import Question, QuestionOption, SurveyVersion
-from mapu_api.modules.reports.daily_export import build_daily_survey_workbook
+from mapu_api.modules.reports.daily_export import (
+    _voter_record_status,
+    build_daily_survey_workbook,
+)
 from mapu_api.modules.reports.schemas import DriveIntegrationStatusOut
 from mapu_api.modules.reports.service import WORKSHEET_NAMES, AssembledReport
 from mapu_api.modules.reports.xlsx_generator import (
@@ -584,6 +587,7 @@ def test_master_export_has_ten_synthetic_voter_rows_and_downloadable_workbook(
         "Visit Metadata",
         "Response Detail",
         "Data Quality",
+        "Data Quality Summary",
         "Executive Summary",
         "Survey Summary",
         "Voter Lookup Exceptions",
@@ -592,15 +596,197 @@ def test_master_export_has_ten_synthetic_voter_rows_and_downloadable_workbook(
     ]
     master = workbook["Master Survey Responses"]
     assert master["A1"].value == "Voter Name"
-    assert master["B1"].value == "Booth Number"
-    assert master["C1"].value == "Electoral Serial Number"
-    assert master["D1"].value == "Which service needs attention?"
+    assert master["B1"].value == "Voter Record Status"
+    assert master["C1"].value == "Booth Number"
+    assert master["D1"].value == "Electoral Serial Number"
+    assert master["E1"].value == "Which service needs attention?"
+    assert master["B2"].value == "GREEN — Exact voter ID, booth, and serial verified"
+    assert master["E2"].value == "Roads"
     assert master.max_row == 11
     assert {master.cell(row, 1).value for row in range(2, 12)} == {
         f"Synthetic Voter {suffix}-{serial:02d}" for serial in range(1, 11)
     }
     assert counts["total_visits"] == counts["submitted_visits"] == 10
+    assert counts["matched_voter_links"] == 10
+    assert len(master.conditional_formatting["B2:B11"]) == 4
+    quality_summary = workbook["Data Quality Summary"]
+    assert quality_summary["A2"].value == "Matched"
+    assert quality_summary["B2"].value == 10
+    assert workbook["Response Detail"]["G2"].value == "Roads"
 
-    artifact_dir = Path(__file__).resolve().parents[2] / "artifacts"
+    artifact_dir = Path(__file__).resolve().parents[3] / "artifacts"
     artifact_dir.mkdir(exist_ok=True)
     (artifact_dir / "mapU_Master_Survey_Responses_SYNTHETIC.xlsx").write_bytes(xlsx_bytes)
+
+
+@pytest.mark.integration
+def test_voter_record_status_for_booths_37_38_and_40(db_session: Session) -> None:
+    now = datetime.now(UTC)
+    suffix = uuid4().hex[:6]
+    worker = _seed_user(db_session, ROLE_RESEARCHER)
+    constituency = Constituency(code=f"VAL-{suffix}", name="Validation Area", status="active")
+    db_session.add(constituency)
+    db_session.flush()
+    booths = {
+        number: Booth(
+            constituency_id=constituency.id,
+            code=str(number),
+            display_name=f"Synthetic Booth {number}",
+            status="active",
+        )
+        for number in (37, 38, 40)
+    }
+    db_session.add_all(booths.values())
+    db_session.flush()
+    survey = SurveyVersion(
+        code=f"VAL-{suffix}",
+        version_number=1,
+        title="Validation Survey",
+        status="published",
+        created_by=worker.id,
+    )
+    consent_version = ConsentVersion(
+        version=f"VAL-{suffix}",
+        locale="en",
+        title="Validation Consent",
+        notice_text="Synthetic test only.",
+        content_hash="b" * 64,
+    )
+    db_session.add_all([survey, consent_version])
+    db_session.flush()
+
+    voter37 = BoothElector(
+        booth_id=booths[37].id,
+        serial_number=1,
+        full_name="Synthetic Booth 37 Voter",
+        address="Synthetic address",
+        is_synthetic=True,
+    )
+    voter40 = BoothElector(
+        booth_id=booths[40].id,
+        serial_number=1,
+        full_name="Synthetic Booth 40 Voter",
+        address="Synthetic address",
+        is_synthetic=True,
+    )
+    db_session.add_all([voter37, voter40])
+    db_session.flush()
+
+    cases = [
+        (37, "matched", voter37, "completed", "granted"),
+        (38, "ambiguous", voter37, "completed", "granted"),
+        (38, "unmatched", None, "completed", "granted"),
+        (40, "ineligible", voter40, "completed", "declined"),
+    ]
+    for booth_number, case_name, elector, _household_status, consent_outcome in cases:
+        household = HouseholdReference(
+            booth_id=booths[booth_number].id,
+            reference_code=f"VAL-{suffix}-{booth_number}-{case_name}",
+            status="completed",
+            is_synthetic=True,
+            created_by=worker.id,
+        )
+        db_session.add(household)
+        db_session.flush()
+        assignment = Assignment(
+            household_reference_id=household.id,
+            booth_id=booths[booth_number].id,
+            elector_id=elector.id if elector else None,
+            field_worker_id=worker.id,
+            assigned_by=worker.id,
+            status="completed",
+            valid_from=now,
+        )
+        db_session.add(assignment)
+        db_session.flush()
+        db_session.add(
+            ConsentDisposition(
+                assignment_id=assignment.id,
+                household_reference_id=household.id,
+                consent_version_id=consent_version.id,
+                field_worker_id=worker.id,
+                outcome=consent_outcome,
+                recorded_at=now,
+            )
+        )
+        visit = Visit(
+            household_reference_id=household.id,
+            assignment_id=assignment.id,
+            field_worker_id=worker.id,
+            survey_version_id=survey.id,
+            consent_version_id=consent_version.id,
+            visit_number=1,
+            status="submitted",
+            consented_at=now,
+            started_at=now,
+            last_saved_at=now,
+            submitted_at=now,
+        )
+        db_session.add(visit)
+    db_session.flush()
+
+    expected = {
+        37: {"GREEN — Exact voter ID, booth, and serial verified"},
+        38: {"YELLOW — Booth or serial mismatch", "YELLOW — Missing voter linkage"},
+        40: {"RED — Consent declined"},
+    }
+    for booth_number, expected_statuses in expected.items():
+        content, _counts = build_daily_survey_workbook(
+            db_session,
+            booth_id=booths[booth_number].id,
+            authorized_booth_ids={booths[booth_number].id},
+            environment_name="synthetic-test",
+        )
+        workbook = load_workbook(BytesIO(content))
+        master = workbook["Master Survey Responses"]
+        assert master["C1"].value == "Booth Number"
+        assert {
+            master.cell(row, 2).value for row in range(2, master.max_row + 1)
+        } == expected_statuses
+        summary = workbook["Data Quality Summary"]
+        counts_by_status = {
+            summary.cell(row, 1).value: summary.cell(row, 2).value
+            for row in range(2, summary.max_row + 1)
+        }
+        expected_counts = {
+            37: {"Matched": 1, "Unmatched": 0, "Ambiguous": 0, "Consent-ineligible": 0},
+            38: {"Matched": 0, "Unmatched": 1, "Ambiguous": 1, "Consent-ineligible": 0},
+            40: {"Matched": 0, "Unmatched": 0, "Ambiguous": 0, "Consent-ineligible": 1},
+        }[booth_number]
+        assert {key: counts_by_status[key] for key in expected_counts} == expected_counts
+
+
+def test_voter_record_status_marks_unavailable_source_grey() -> None:
+    booth_id = uuid4()
+    assignment = Assignment(
+        booth_id=booth_id,
+        elector_id=uuid4(),
+        status="completed",
+    )
+    status, category = _voter_record_status(assignment, None, None, None)
+    assert status == "GREY — Source record unavailable"
+    assert category == "source_unavailable"
+
+
+def test_voter_record_status_marks_booth_and_duplicate_serial_ambiguity() -> None:
+    elector_id, elector_booth_id = uuid4(), uuid4()
+    elector = BoothElector(
+        id=elector_id,
+        booth_id=elector_booth_id,
+        serial_number=7,
+        full_name="Synthetic Voter",
+        address="Synthetic address",
+    )
+    assignment = Assignment(
+        booth_id=uuid4(),
+        elector_id=elector_id,
+        status="completed",
+    )
+    status, category = _voter_record_status(assignment, elector, None, None)
+    assert status == "YELLOW — Booth or serial mismatch"
+    assert category == "ambiguous"
+
+    assignment.booth_id = elector_booth_id
+    status, category = _voter_record_status(assignment, elector, None, None, duplicate_serial=True)
+    assert status == "YELLOW — Booth or serial mismatch"
+    assert category == "ambiguous"

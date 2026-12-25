@@ -10,10 +10,10 @@ from zoneinfo import ZoneInfo
 
 from openpyxl import Workbook
 from openpyxl.formatting.rule import FormulaRule
-from openpyxl.styles import Font, PatternFill
+from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.table import Table, TableStyleInfo
-from sqlalchemy import func, select
+from sqlalchemy import func, select, tuple_
 from sqlalchemy.orm import Session
 
 from mapu_api.modules.assignments.models import Assignment, BoothElector, HouseholdReference
@@ -50,7 +50,7 @@ def _style_header(ws, headers: list[str]) -> None:
     for cell in ws[1]:
         cell.fill = fill
         cell.font = Font(bold=True, color="FFFFFF")
-        cell.alignment = cell.alignment.copy(wrap_text=True, vertical="top")
+        cell.alignment = Alignment(wrap_text=True, vertical="top")
     ws.freeze_panes = "D2" if ws.title == "Master Survey Responses" else "A2"
 
 
@@ -75,6 +75,40 @@ def _finish_sheet(ws, *, table_name: str | None = None) -> None:
             ws.column_dimensions[get_column_letter(cell.column)].width = min(
                 max(len(str(cell.value or "")) + 2, 24), 48
             )
+
+
+def _voter_record_status(
+    assignment: Assignment,
+    elector: BoothElector | None,
+    household: HouseholdReference | None,
+    consent: ConsentDisposition | None,
+    *,
+    duplicate_serial: bool = False,
+) -> tuple[str, str]:
+    """Classify only persisted workflow and relational integrity states."""
+    consent_declined = consent is not None and consent.outcome == "declined"
+    ineligible = (
+        consent_declined
+        or assignment.status in {"declined", "cancelled", "reassigned"}
+        or (household is not None and household.status in {"declined", "inactive"})
+    )
+    if ineligible:
+        reason = "Consent declined" if consent_declined else "Record ineligible"
+        return f"RED — {reason}", "consent_ineligible"
+    if assignment.elector_id is None:
+        return "YELLOW — Missing voter linkage", "unmatched"
+    if elector is None:
+        return "GREY — Source record unavailable", "source_unavailable"
+    if elector.id != assignment.elector_id:
+        return "YELLOW — Ambiguous voter ID", "ambiguous"
+    if (
+        elector.booth_id != assignment.booth_id
+        or (household is not None and household.booth_id != assignment.booth_id)
+        or elector.serial_number <= 0
+        or duplicate_serial
+    ):
+        return "YELLOW — Booth or serial mismatch", "ambiguous"
+    return "GREEN — Exact voter ID, booth, and serial verified", "matched"
 
 
 def build_daily_survey_workbook(
@@ -159,6 +193,29 @@ def build_daily_survey_workbook(
             questions_by_version.setdefault(q.survey_version_id, []).append(q)
             question_by_id[q.id] = q
 
+    elector_serial_pairs = {
+        (elector.booth_id, elector.serial_number) for *_, elector in rows if elector is not None
+    }
+    duplicate_serial_pairs: set[tuple[UUID, int]] = set()
+    if elector_serial_pairs:
+        duplicate_serial_pairs = {
+            (booth_key, serial)
+            for booth_key, serial, _count in db.execute(
+                select(
+                    BoothElector.booth_id,
+                    BoothElector.serial_number,
+                    func.count(BoothElector.id),
+                )
+                .where(
+                    tuple_(BoothElector.booth_id, BoothElector.serial_number).in_(
+                        elector_serial_pairs
+                    )
+                )
+                .group_by(BoothElector.booth_id, BoothElector.serial_number)
+                .having(func.count(BoothElector.id) > 1)
+            )
+        }
+
     # Reuse a column only when key and wording are the same across versions.
     question_columns: list[tuple[str, str, str]] = []
     seen_columns: set[tuple[str, str]] = set()
@@ -240,12 +297,20 @@ def build_daily_survey_workbook(
     master = wb.active
     master.title = "Master Survey Responses"
     master_headers = (
-        ["Voter Name", "Booth Number", "Electoral Serial Number"]
+        [
+            "Voter Name",
+            "Voter Record Status",
+            "Booth Number",
+            "Electoral Serial Number",
+        ]
         + [label for _, label, _ in question_columns]
         + [
             "Respondent Name",
             "Respondent Name Consent",
             "Village / Locality",
+            "Elector ID",
+            "Elector Booth ID",
+            "Assignment Booth ID",
             "Surveyor",
             "Surveyor ID",
             "Assignment ID",
@@ -260,10 +325,28 @@ def build_daily_survey_workbook(
         ]
     )
     _style_header(master, master_headers)
-    question_column_index = {key: idx for idx, (_, _, key) in enumerate(question_columns, start=4)}
+    question_column_index = {key: idx for idx, (_, _, key) in enumerate(question_columns, start=5)}
     missing_voter = missing_consent = missing_answers = 0
+    voter_status_counts = {
+        "matched": 0,
+        "unmatched": 0,
+        "ambiguous": 0,
+        "consent_ineligible": 0,
+        "source_unavailable": 0,
+    }
     for v, a, booth, _constituency, worker, sv, household, elector in rows:
         consent = consent_by_assignment.get(a.id)
+        status_text, status_category = _voter_record_status(
+            a,
+            elector,
+            household,
+            consent,
+            duplicate_serial=(
+                elector is not None
+                and (elector.booth_id, elector.serial_number) in duplicate_serial_pairs
+            ),
+        )
+        voter_status_counts[status_category] += 1
         if elector is None:
             missing_voter += 1
         if consent is None or consent.outcome != "granted":
@@ -294,10 +377,11 @@ def build_daily_survey_workbook(
         respondent_name_allowed = bool(v.respondent_name and v.respondent_name_consent_at)
         values: list[object] = [
             elector.full_name if elector else "",
+            status_text,
             booth.code,
             elector.serial_number if elector else "",
         ]
-        values.extend(answer_cells.get(i, "") for i in range(4, 4 + len(question_columns)))
+        values.extend(answer_cells.get(i, "") for i in range(5, 5 + len(question_columns)))
         values.extend(
             [
                 v.respondent_name if respondent_name_allowed else "",
@@ -309,6 +393,9 @@ def build_daily_survey_workbook(
                 elector.section_name
                 if elector
                 else (household.reference_code if household else ""),
+                str(elector.id) if elector else "",
+                str(elector.booth_id) if elector else "",
+                str(a.booth_id),
                 worker.display_name,
                 str(worker.id),
                 str(a.id),
@@ -325,6 +412,19 @@ def build_daily_survey_workbook(
         master.append([safe_excel_cell(x) for x in values])
     _finish_sheet(master, table_name="MasterSurveyResponses")
     if master.max_row > 1:
+        for color, fill in (
+            ("GREEN", "E2F0D9"),
+            ("YELLOW", "FFF2CC"),
+            ("RED", "F4CCCC"),
+            ("GREY", "D9E1F2"),
+        ):
+            master.conditional_formatting.add(
+                f"B2:B{master.max_row}",
+                FormulaRule(
+                    formula=[f'LEFT(B2,{len(color)})="{color}"'],
+                    fill=PatternFill("solid", fgColor=fill),
+                ),
+            )
         status_col = get_column_letter(len(master_headers) - 3)
         master.conditional_formatting.add(
             f"{status_col}2:{status_col}{master.max_row}",
@@ -347,6 +447,9 @@ def build_daily_survey_workbook(
             "Assignment ID",
             "Household Reference",
             "Booth Number",
+            "Elector ID",
+            "Elector Booth ID",
+            "Assignment Booth ID",
             "Surveyor",
             "Surveyor ID",
             "Questionnaire Version",
@@ -369,6 +472,9 @@ def build_daily_survey_workbook(
                     str(a.id),
                     household.reference_code if household else "",
                     booth.code,
+                    str(_elector.id) if _elector else "",
+                    str(_elector.booth_id) if _elector else "",
+                    str(a.booth_id),
                     worker.display_name,
                     str(worker.id),
                     f"{sv.code} v{sv.version_number}",
@@ -480,6 +586,42 @@ def build_daily_survey_workbook(
         quality.append([safe_excel_cell(x) for x in row])
     _finish_sheet(quality)
 
+    data_quality_summary = wb.create_sheet("Data Quality Summary")
+    _style_header(data_quality_summary, ["Voter Record Status", "Count", "Rule"])
+    status_summary_rows = [
+        (
+            "Matched",
+            voter_status_counts["matched"],
+            "GREEN: exact elector ID; assignment, elector, household booth, and booth-scoped serial are consistent.",
+        ),
+        (
+            "Unmatched",
+            voter_status_counts["unmatched"],
+            "YELLOW: assignment has no elector_id; identity is not inferred from names.",
+        ),
+        (
+            "Ambiguous",
+            voter_status_counts["ambiguous"],
+            "YELLOW: linked record has a booth, serial, or identity inconsistency.",
+        ),
+        (
+            "Consent-ineligible",
+            voter_status_counts["consent_ineligible"],
+            "RED: persisted consent was declined or assignment/household state is ineligible.",
+        ),
+        (
+            "Source unavailable",
+            voter_status_counts["source_unavailable"],
+            "GREY: assignment references an elector ID whose source row is unavailable.",
+        ),
+    ]
+    for row in status_summary_rows:
+        data_quality_summary.append([safe_excel_cell(value) for value in row])
+    data_quality_summary.append(
+        ["Total visits", len(rows), "All visits selected by export filters."]
+    )
+    _finish_sheet(data_quality_summary)
+
     summary = wb.create_sheet("Executive Summary")
     _style_header(summary, ["Metric", "Value"])
     summary_rows = [
@@ -559,6 +701,11 @@ def build_daily_survey_workbook(
             "Electoral-roll name resolved through assignment.elector_id.",
             "Blank when voter linkage is unavailable.",
         ),
+        (
+            "Voter Record Status",
+            "Exact-ID, booth, serial, and persisted workflow validation.",
+            "GREEN | YELLOW | RED | GREY; no fuzzy name matching.",
+        ),
         ("Booth Number", "Booth code from the assignment's booth.", "Authoritative booth code."),
         ("Electoral Serial Number", "Electoral-roll serial within the booth.", "Integer."),
         (
@@ -577,6 +724,11 @@ def build_daily_survey_workbook(
             "Counts of visits and relationship/answer gaps.",
             "Diagnostic; names are not included.",
         ),
+        (
+            "Data Quality Summary",
+            "Counts of voter linkage and consent eligibility classifications.",
+            "Matched | Unmatched | Ambiguous | Consent-ineligible | Source unavailable.",
+        ),
     ]:
         dictionary.append([safe_excel_cell(value) for value in row])
     _finish_sheet(dictionary)
@@ -588,4 +740,9 @@ def build_daily_survey_workbook(
         "submitted_visits": submitted,
         "draft_visits": len(rows) - submitted,
         "missing_voter_links": missing_voter,
+        "matched_voter_links": voter_status_counts["matched"],
+        "unmatched_voter_links": voter_status_counts["unmatched"],
+        "ambiguous_voter_links": voter_status_counts["ambiguous"],
+        "consent_ineligible": voter_status_counts["consent_ineligible"],
+        "source_unavailable": voter_status_counts["source_unavailable"],
     }
