@@ -354,7 +354,7 @@ export function AdminBoothOperationDetailPage({ boothId }: { boothId: string }) 
                   onSubmit={(e) => {
                     e.preventDefault();
                     setRosterPage(0);
-                    setRosterSearch(rosterSearchInput);
+                    setRosterSearch(rosterSearchInput.trim());
                   }}
                   className="flex items-center gap-1.5 flex-1 min-w-[220px] max-w-md"
                 >

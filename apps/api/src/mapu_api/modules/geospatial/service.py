@@ -8,7 +8,11 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from mapu_api.core.errors import AppError
-from mapu_api.modules.assignments.formatting import format_short_booth_address, format_voter_name
+from mapu_api.modules.assignments.formatting import (
+    format_short_booth_address,
+    format_voter_name,
+    voter_search_matches,
+)
 from mapu_api.modules.assignments.models import Assignment, BoothElector, HouseholdReference
 from mapu_api.modules.audit.service import record_audit_event
 from mapu_api.modules.geospatial.geometry import (
@@ -258,18 +262,20 @@ def get_booth_voters_page(
         stmt = stmt.where(func.lower(func.coalesce(BoothElector.gender, "")).in_(("m", "male")))
     elif gender and gender.strip().lower() in ("female", "f"):
         stmt = stmt.where(func.lower(func.coalesce(BoothElector.gender, "")).in_(("f", "female")))
+    all_rows = list(db.scalars(stmt.order_by(BoothElector.serial_number.asc())))
     if q and q.strip():
-        escaped = q.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-        pattern = f"%{escaped}%"
-        stmt = stmt.where(
-            BoothElector.full_name.ilike(pattern, escape="\\")
-            | BoothElector.house_no.ilike(pattern, escape="\\")
-        )
+        all_rows = [
+            r
+            for r in all_rows
+            if voter_search_matches(
+                q,
+                text_fields=(r.full_name, r.relative_name, r.house_no, r.address),
+                identifier_fields=(r.epic_no, r.serial_number),
+            )
+        ]
 
-    total = int(db.scalar(select(func.count()).select_from(stmt.order_by(None).subquery())) or 0)
-    rows = list(
-        db.scalars(stmt.order_by(BoothElector.serial_number.asc()).offset(offset).limit(limit))
-    )
+    total = len(all_rows)
+    rows = all_rows[offset : offset + limit]
     items = [
         BoothVoterListItemOut(
             id=r.id,

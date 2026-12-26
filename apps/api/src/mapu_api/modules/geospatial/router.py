@@ -59,13 +59,10 @@ _read_deps = [
     ),
 ]
 
+# Individual voter identities must not be exposed to Candidate or Auditor roles.
 _voter_read_deps = [
     Depends(require_permission(PERM_GEOGRAPHY_READ)),
-    Depends(
-        require_any_role(
-            ROLE_ADMIN, ROLE_RESEARCHER, ROLE_CANDIDATE, ROLE_COORDINATOR, ROLE_AUDITOR
-        )
-    ),
+    Depends(require_any_role(ROLE_ADMIN, ROLE_RESEARCHER, ROLE_COORDINATOR)),
 ]
 
 
