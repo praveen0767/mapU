@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from io import BytesIO
 from uuid import uuid4
 
@@ -10,13 +10,14 @@ from sqlalchemy.orm import Session
 
 from mapu_api.core.security import hash_password
 from mapu_api.modules.access_control.policy import (
+    ROLE_ADMIN,
     ROLE_AUDITOR,
     ROLE_COORDINATOR,
     ROLE_FIELD_WORKER,
     ROLE_RESEARCHER,
 )
-from mapu_api.modules.assignments.models import Assignment, HouseholdReference
-from mapu_api.modules.consent.models import ConsentVersion
+from mapu_api.modules.assignments.models import Assignment, BoothElector, HouseholdReference
+from mapu_api.modules.consent.models import ConsentDisposition, ConsentVersion
 from mapu_api.modules.intelligence.schemas import (
     BoothCoverage,
     CommunityIssuesResponse,
@@ -37,6 +38,11 @@ from mapu_api.modules.organisation.models import (
     UserRole,
 )
 from mapu_api.modules.questionnaires.models import Question, QuestionOption, SurveyVersion
+from mapu_api.modules.reports.daily_export import (
+    _consent_eligibility,
+    _voter_record_status,
+    build_daily_survey_workbook,
+)
 from mapu_api.modules.reports.schemas import DriveIntegrationStatusOut
 from mapu_api.modules.reports.service import WORKSHEET_NAMES, AssembledReport
 from mapu_api.modules.reports.xlsx_generator import (
@@ -367,11 +373,66 @@ def test_report_export_end_to_end_security_suppression_audit_and_determinism(
 
     csrf = _login(api_client, researcher.email)
 
+    daily_export = api_client.get(
+        "/api/v1/reports/daily-survey-export",
+        params={
+            "period_start": now.date().isoformat(),
+            "period_end": now.date().isoformat(),
+            "survey_version_id": str(survey.id),
+        },
+    )
+    assert daily_export.status_code == 200
+    assert daily_export.headers["content-type"].startswith(XLSX_MIME)
+    assert daily_export.headers["content-disposition"].startswith("attachment;")
+    assert daily_export.headers["cache-control"] == "no-store"
+    assert daily_export.headers["x-content-type-options"] == "nosniff"
+    daily_workbook = load_workbook(BytesIO(daily_export.content))
+    assert "Elector Validation" in daily_workbook.sheetnames
+    daily_response_text = " ".join(
+        str(cell.value)
+        for sheet_name in ("Master Survey Responses", "Response Detail", "Visit Metadata")
+        for row in daily_workbook[sheet_name].iter_rows()
+        for cell in row
+        if cell.value is not None
+    )
+    assert "Elector ID" not in daily_response_text
+    assert "Assignment ID" not in daily_response_text
+    outside_scope = api_client.get(
+        "/api/v1/reports/daily-survey-export",
+        params={"booth_id": str(b2.id)},
+    )
+    assert outside_scope.status_code == 403
+    invalid_daily_period = api_client.get(
+        "/api/v1/reports/daily-survey-export",
+        params={
+            "period_start": (now.date() + timedelta(days=1)).isoformat(),
+            "period_end": now.date().isoformat(),
+        },
+    )
+    assert invalid_daily_period.status_code == 422
+
+    admin = _seed_user(db_session, ROLE_ADMIN)
+    db_session.commit()
+    _login(api_client, admin.email)
+    admin_daily_export = api_client.get(
+        "/api/v1/reports/daily-survey-export",
+        params={
+            "period_start": now.date().isoformat(),
+            "period_end": now.date().isoformat(),
+            "survey_version_id": str(survey.id),
+        },
+    )
+    assert admin_daily_export.status_code == 200
+    assert admin_daily_export.headers["content-type"].startswith(XLSX_MIME)
+
     # Drive status explicitly pending_configuration
     ds = api_client.get("/api/v1/reports/drive-status")
     assert ds.status_code == 200
     assert ds.json()["configured"] is False
     assert ds.json()["status"] == "pending_configuration"
+
+    # Re-authenticate the researcher because the previous requests used the admin session.
+    csrf = _login(api_client, researcher.email)
 
     # Invalid reporting period rejected
     bad_period = api_client.post(
@@ -454,3 +515,426 @@ def test_report_export_end_to_end_security_suppression_audit_and_determinism(
             ).status_code
             == 403
         )
+        assert api_client.get("/api/v1/reports/daily-survey-export").status_code == 403
+
+
+@pytest.mark.integration
+def test_master_export_has_ten_synthetic_voter_rows_and_downloadable_workbook(
+    db_session: Session,
+) -> None:
+    """Generate a local synthetic workbook artifact; the fixture rolls back all seed rows."""
+    from pathlib import Path
+
+    from mapu_api.modules.organisation.models import utc_now
+
+    now = utc_now()
+    suffix = uuid4().hex[:6]
+    constituency = Constituency(code=f"SYN-{suffix}", name="Synthetic Export Area", status="active")
+    db_session.add(constituency)
+    db_session.flush()
+    booth = Booth(
+        constituency_id=constituency.id,
+        code=f"SYN-{suffix}",
+        display_name="Synthetic Booth",
+        status="active",
+    )
+    db_session.add(booth)
+    db_session.flush()
+    worker = _seed_user(db_session, ROLE_RESEARCHER)
+    survey = SurveyVersion(
+        code=f"SYN-{suffix}",
+        version_number=1,
+        title="Synthetic Export Survey",
+        status="published",
+        created_by=worker.id,
+    )
+    consent_version = ConsentVersion(
+        version=f"SYN-{suffix}",
+        locale="en",
+        title="Synthetic Consent",
+        notice_text="Synthetic test only.",
+        content_hash="a" * 64,
+    )
+    db_session.add_all([survey, consent_version])
+    db_session.flush()
+    question = Question(
+        survey_version_id=survey.id,
+        question_key="service_priority",
+        prompt_text="Which service needs attention?",
+        question_type="single_choice",
+        visit_stage="visit_1",
+        display_order=1,
+        is_required=True,
+    )
+    db_session.add(question)
+    db_session.flush()
+    option = QuestionOption(
+        question_id=question.id, option_code="roads", option_label="Roads", display_order=1
+    )
+    db_session.add(option)
+    db_session.flush()
+
+    for serial in range(1, 11):
+        elector = BoothElector(
+            booth_id=booth.id,
+            serial_number=serial,
+            full_name=f"Synthetic Voter {suffix}-{serial:02d}",
+            address="Synthetic address",
+            is_synthetic=True,
+        )
+        household = HouseholdReference(
+            booth_id=booth.id,
+            reference_code=f"SYN-{suffix}-{serial:02d}",
+            status="completed",
+            is_synthetic=True,
+            created_by=worker.id,
+        )
+        db_session.add_all([elector, household])
+        db_session.flush()
+        assignment = Assignment(
+            household_reference_id=household.id,
+            booth_id=booth.id,
+            elector_id=elector.id,
+            field_worker_id=worker.id,
+            assigned_by=worker.id,
+            status="completed",
+            valid_from=now,
+        )
+        db_session.add(assignment)
+        db_session.flush()
+        db_session.add(
+            ConsentDisposition(
+                assignment_id=assignment.id,
+                household_reference_id=household.id,
+                consent_version_id=consent_version.id,
+                field_worker_id=worker.id,
+                outcome="granted",
+                recorded_at=now,
+            )
+        )
+        visit = Visit(
+            household_reference_id=household.id,
+            assignment_id=assignment.id,
+            field_worker_id=worker.id,
+            survey_version_id=survey.id,
+            consent_version_id=consent_version.id,
+            visit_number=1,
+            status="submitted",
+            consented_at=now,
+            started_at=now,
+            last_saved_at=now,
+            submitted_at=now,
+        )
+        db_session.add(visit)
+        db_session.flush()
+        response = Response(visit_id=visit.id, question_id=question.id)
+        response.selected_options.append(ResponseSelectedOption(option_id=option.id))
+        db_session.add(response)
+    db_session.flush()
+
+    xlsx_bytes, counts = build_daily_survey_workbook(
+        db_session,
+        booth_id=booth.id,
+        survey_version_id=survey.id,
+        authorized_booth_ids={booth.id},
+        environment_name="synthetic-test",
+    )
+    workbook = load_workbook(BytesIO(xlsx_bytes))
+    assert workbook.sheetnames == [
+        "Master Survey Responses",
+        "Elector Validation",
+        "Visit Metadata",
+        "Response Detail",
+        "Data Quality",
+        "Data Quality Summary",
+        "Executive Summary",
+        "Survey Summary",
+        "Voter Lookup Exceptions",
+        "Diary Backfill Template",
+        "Data Dictionary",
+    ]
+    master = workbook["Master Survey Responses"]
+    assert master["A1"].value == "Anonymous Visit Reference"
+    assert master["B1"].value == "Consent Eligibility"
+    assert master["C1"].value == "Booth Number"
+    assert master["D1"].value == "Which service needs attention?"
+    assert master["B2"].value == "ELIGIBLE — Explicitly granted"
+    assert master["D2"].value == "Roads"
+    assert master.max_row == 11
+    assert all(master.cell(row, 1).value for row in range(2, 12))
+    validation = workbook["Elector Validation"]
+    assert validation["A1"].value == "Voter Name"
+    assert validation["B1"].value == "Voter Record Status"
+    assert {validation.cell(row, 1).value for row in range(2, 12)} == {
+        f"Synthetic Voter {suffix}-{serial:02d}" for serial in range(1, 11)
+    }
+    assert counts["total_visits"] == counts["submitted_visits"] == 10
+    assert counts["matched_voter_links"] == 10
+    assert len(validation.conditional_formatting["B2:B11"]) == 4
+    quality_summary = workbook["Data Quality Summary"]
+    assert quality_summary["A2"].value == "Matched"
+    assert quality_summary["B2"].value == 10
+    assert workbook["Response Detail"]["E2"].value == "Roads"
+    response_sheet_text = " ".join(
+        str(cell.value)
+        for sheet_name in ("Master Survey Responses", "Response Detail", "Visit Metadata")
+        for row in workbook[sheet_name].iter_rows()
+        for cell in row
+        if cell.value is not None
+    )
+    assert "Synthetic Voter" not in response_sheet_text
+    assert "Elector ID" not in " ".join(str(cell.value) for cell in master[1])
+
+    artifact_dir = Path(__file__).resolve().parents[3] / "artifacts"
+    artifact_dir.mkdir(exist_ok=True)
+    (artifact_dir / "mapU_Master_Survey_Responses_SYNTHETIC.xlsx").write_bytes(xlsx_bytes)
+
+
+@pytest.mark.integration
+def test_voter_record_status_for_booths_37_38_and_40(db_session: Session) -> None:
+    now = datetime.now(UTC)
+    suffix = uuid4().hex[:6]
+    worker = _seed_user(db_session, ROLE_RESEARCHER)
+    constituency = Constituency(code=f"VAL-{suffix}", name="Validation Area", status="active")
+    db_session.add(constituency)
+    db_session.flush()
+    booths = {
+        number: Booth(
+            constituency_id=constituency.id,
+            code=str(number),
+            display_name=f"Synthetic Booth {number}",
+            status="active",
+        )
+        for number in (37, 38, 40)
+    }
+    db_session.add_all(booths.values())
+    db_session.flush()
+    survey = SurveyVersion(
+        code=f"VAL-{suffix}",
+        version_number=1,
+        title="Validation Survey",
+        status="published",
+        created_by=worker.id,
+    )
+    consent_version = ConsentVersion(
+        version=f"VAL-{suffix}",
+        locale="en",
+        title="Validation Consent",
+        notice_text="Synthetic test only.",
+        content_hash="b" * 64,
+    )
+    db_session.add_all([survey, consent_version])
+    db_session.flush()
+    question = Question(
+        survey_version_id=survey.id,
+        question_key="civic_issue",
+        prompt_text="What civic issue was raised?",
+        question_type="short_structured",
+        visit_stage="visit_1",
+        display_order=1,
+        is_required=False,
+    )
+    db_session.add(question)
+    db_session.flush()
+
+    voter37 = BoothElector(
+        booth_id=booths[37].id,
+        serial_number=1,
+        full_name="Synthetic Booth 37 Voter",
+        address="Synthetic address",
+        is_synthetic=True,
+    )
+    voter40 = BoothElector(
+        booth_id=booths[40].id,
+        serial_number=1,
+        full_name="Synthetic Booth 40 Voter",
+        address="Synthetic address",
+        is_synthetic=True,
+    )
+    db_session.add_all([voter37, voter40])
+    db_session.flush()
+
+    cases = [
+        (37, "matched", voter37, "completed", "granted"),
+        (38, "ambiguous", voter37, "completed", "granted"),
+        (38, "unmatched", None, "completed", None),
+        (40, "ineligible", voter40, "completed", "declined"),
+    ]
+    for booth_number, case_name, elector, _household_status, consent_outcome in cases:
+        household = HouseholdReference(
+            booth_id=booths[booth_number].id,
+            reference_code=f"VAL-{suffix}-{booth_number}-{case_name}",
+            status="completed",
+            is_synthetic=True,
+            created_by=worker.id,
+        )
+        db_session.add(household)
+        db_session.flush()
+        assignment = Assignment(
+            household_reference_id=household.id,
+            booth_id=booths[booth_number].id,
+            elector_id=elector.id if elector else None,
+            field_worker_id=worker.id,
+            assigned_by=worker.id,
+            status="declined" if consent_outcome == "declined" else "completed",
+            valid_from=now,
+        )
+        db_session.add(assignment)
+        db_session.flush()
+        if consent_outcome is not None:
+            db_session.add(
+                ConsentDisposition(
+                    assignment_id=assignment.id,
+                    household_reference_id=household.id,
+                    consent_version_id=consent_version.id,
+                    field_worker_id=worker.id,
+                    outcome=consent_outcome,
+                    recorded_at=now,
+                )
+            )
+        visit = Visit(
+            household_reference_id=household.id,
+            assignment_id=assignment.id,
+            field_worker_id=worker.id,
+            survey_version_id=survey.id,
+            consent_version_id=consent_version.id,
+            visit_number=1,
+            status="submitted",
+            consented_at=now,
+            started_at=now,
+            last_saved_at=now,
+            submitted_at=now,
+        )
+        db_session.add(visit)
+        db_session.flush()
+        db_session.add(
+            Response(visit_id=visit.id, question_id=question.id, text_value="Synthetic civic issue")
+        )
+    db_session.flush()
+
+    expected = {
+        37: {"GREEN — Exact voter ID, booth, and serial verified"},
+        38: {"YELLOW — Booth or serial mismatch", "YELLOW — Missing voter linkage"},
+        40: {"RED — Consent explicitly declined"},
+    }
+    for booth_number, expected_statuses in expected.items():
+        content, _counts = build_daily_survey_workbook(
+            db_session,
+            booth_id=booths[booth_number].id,
+            authorized_booth_ids={booths[booth_number].id},
+            environment_name="synthetic-test",
+        )
+        workbook = load_workbook(BytesIO(content))
+        master = workbook["Master Survey Responses"]
+        assert master["C1"].value == "Booth Number"
+        validation = workbook["Elector Validation"]
+        assert {
+            validation.cell(row, 2).value for row in range(2, validation.max_row + 1)
+        } == expected_statuses
+        summary = workbook["Data Quality Summary"]
+        counts_by_status = {
+            summary.cell(row, 1).value: summary.cell(row, 2).value
+            for row in range(2, summary.max_row + 1)
+        }
+        expected_counts = {
+            37: {"Matched": 1, "Unmatched": 0, "Ambiguous": 0},
+            38: {"Matched": 0, "Unmatched": 1, "Ambiguous": 1},
+            40: {"Matched": 0, "Unmatched": 0, "Ambiguous": 0},
+        }[booth_number]
+        assert {key: counts_by_status[key] for key in expected_counts} == expected_counts
+        assert counts_by_status["Consent-ineligible"] == (1 if booth_number == 40 else 0)
+        assert counts_by_status["Consent not verified"] == (1 if booth_number == 38 else 0)
+        detail = workbook["Response Detail"]
+        if booth_number == 37:
+            assert detail["E2"].value == "Synthetic civic issue"
+            assert master["B2"].value == "ELIGIBLE — Explicitly granted"
+        else:
+            withheld_rows = [
+                row
+                for row in range(2, detail.max_row + 1)
+                if detail.cell(row, 9).value.startswith("WITHHELD")
+            ]
+            assert withheld_rows
+            assert all(detail.cell(row, 5).value in (None, "") for row in withheld_rows)
+            if booth_number == 38:
+                assert any(
+                    detail.cell(row, 9).value == "INCLUDED — Granted consent"
+                    and detail.cell(row, 5).value == "Synthetic civic issue"
+                    for row in range(2, detail.max_row + 1)
+                )
+        if booth_number == 40:
+            assert master["B2"].value == "INELIGIBLE — Explicitly declined"
+
+
+def test_voter_record_status_marks_unavailable_source_grey() -> None:
+    booth_id = uuid4()
+    assignment = Assignment(
+        booth_id=booth_id,
+        elector_id=uuid4(),
+        status="completed",
+    )
+    status, category = _voter_record_status(assignment, None, None, None)
+    assert status == "GREY — Source record unavailable"
+    assert category == "source_unavailable"
+
+
+def test_voter_record_status_marks_booth_and_duplicate_serial_ambiguity() -> None:
+    elector_id, elector_booth_id = uuid4(), uuid4()
+    elector = BoothElector(
+        id=elector_id,
+        booth_id=elector_booth_id,
+        serial_number=7,
+        full_name="Synthetic Voter",
+        address="Synthetic address",
+    )
+    assignment = Assignment(
+        booth_id=uuid4(),
+        elector_id=elector_id,
+        status="completed",
+    )
+    status, category = _voter_record_status(assignment, elector, None, None)
+    assert status == "YELLOW — Booth or serial mismatch"
+    assert category == "ambiguous"
+
+    assignment.booth_id = elector_booth_id
+    status, category = _voter_record_status(assignment, elector, None, None, duplicate_serial=True)
+    assert status == "YELLOW — Booth or serial mismatch"
+    assert category == "ambiguous"
+
+    assignment.booth_id = elector_booth_id
+    household = HouseholdReference(booth_id=uuid4(), status="completed")
+    status, category = _voter_record_status(assignment, elector, household, None)
+    assert status == "YELLOW — Booth or serial mismatch"
+    assert category == "ambiguous"
+
+    household.booth_id = elector_booth_id
+    elector.serial_number = 0
+    status, category = _voter_record_status(assignment, elector, household, None)
+    assert status == "YELLOW — Booth or serial mismatch"
+    assert category == "ambiguous"
+
+
+def test_consent_eligibility_requires_explicit_grant() -> None:
+    assignment = Assignment(booth_id=uuid4(), status="completed")
+    household = HouseholdReference(booth_id=assignment.booth_id, status="completed")
+    assert _consent_eligibility(assignment, household, None) == (
+        "NOT VERIFIED — Consent record missing",
+        False,
+    )
+
+    granted = ConsentDisposition(outcome="granted")
+    assert _consent_eligibility(assignment, household, granted) == (
+        "ELIGIBLE — Explicitly granted",
+        True,
+    )
+    declined = ConsentDisposition(outcome="declined")
+    assert _consent_eligibility(assignment, household, declined) == (
+        "INELIGIBLE — Explicitly declined",
+        False,
+    )
+
+    household.status = "inactive"
+    assert _consent_eligibility(assignment, household, granted) == (
+        "INELIGIBLE — Assignment or household state",
+        False,
+    )

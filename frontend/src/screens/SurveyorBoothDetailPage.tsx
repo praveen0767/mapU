@@ -345,7 +345,7 @@ export function SurveyorBoothDetailPage() {
                 onSubmit={(e) => {
                   e.preventDefault();
                   setPage(0);
-                  setSearchQuery(searchInput);
+                  setSearchQuery(searchInput.trim());
                 }}
                 className="flex items-center gap-1.5"
               >

@@ -85,6 +85,8 @@ def downgrade() -> None:
             "Cannot downgrade respondent-name consent migration while respondent data or "
             "consent-version references exist. Preserve/export them before rollback."
         )
-    op.execute(sa.text("DELETE FROM consent_versions WHERE version = 'v2-optional-respondent-name'"))
+    op.execute(
+        sa.text("DELETE FROM consent_versions WHERE version = 'v2-optional-respondent-name'")
+    )
     op.drop_column("visits", "respondent_name_consent_at")
     op.drop_column("visits", "respondent_name")

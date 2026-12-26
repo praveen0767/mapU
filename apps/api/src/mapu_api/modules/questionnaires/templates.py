@@ -156,7 +156,12 @@ def build_mandrem_community_research_template() -> SurveyVersionCreateRequest:
 def build_mandrem_v4_revised_template() -> SurveyVersionCreateRequest:
     """Return the single-visit field form with optional free-text and controlled fields."""
     text_fields = [
-        ("primary_problem", "1. What is the primary problem faced by this area/community?", 1, 1500),
+        (
+            "primary_problem",
+            "1. What is the primary problem faced by this area/community?",
+            1,
+            1500,
+        ),
         ("first_problem_to_solve", "2. Which problem should be solved first?", 2, 1000),
         ("leader_option_1", "3. Leader Option 1", 3, 200),
         ("leader_option_2", "3. Leader Option 2", 4, 200),

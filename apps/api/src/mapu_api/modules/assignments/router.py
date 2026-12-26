@@ -10,6 +10,7 @@ from mapu_api.core.errors import AppError, get_request_id
 from mapu_api.modules.access_control.dependencies import (
     assert_booth_in_scope,
     get_authorized_booth_ids,
+    require_any_role,
     require_permission,
 )
 from mapu_api.modules.access_control.policy import (
@@ -19,7 +20,9 @@ from mapu_api.modules.access_control.policy import (
     PERM_REFERENCES_READ,
     PERM_VISITS_WRITE_OWN,
     ROLE_ADMIN,
+    ROLE_COORDINATOR,
     ROLE_FIELD_WORKER,
+    ROLE_RESEARCHER,
 )
 from mapu_api.modules.assignments.models import Assignment, HouseholdReference
 from mapu_api.modules.assignments.planner_schemas import (
@@ -66,6 +69,14 @@ from mapu_api.modules.identity.dependencies import AuthContext, get_current_auth
 from mapu_api.modules.organisation.models import Booth, User, UserGeographicScope, UserRole
 
 router = APIRouter(tags=["References & Assignments"])
+
+# Individual voter identities are limited to these approved operational roles.
+_ELECTOR_ROSTER_ROLES = (
+    ROLE_ADMIN,
+    ROLE_RESEARCHER,
+    ROLE_COORDINATOR,
+    ROLE_FIELD_WORKER,
+)
 
 
 @router.get("/references", response_model=list[HouseholdReferenceOut])
@@ -253,7 +264,7 @@ def get_booth_electors(
     status: str | None = Query(default=None, max_length=40),
     limit: int = Query(default=50, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
-    auth: AuthContext = Depends(get_current_auth),
+    auth: AuthContext = Depends(require_any_role(*_ELECTOR_ROSTER_ROLES)),
     db: Session = Depends(get_db),
 ) -> BoothElectorListOut:
     if ROLE_ADMIN not in auth.roles:

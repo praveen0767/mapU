@@ -21,6 +21,8 @@ def test_revised_mandrem_template_keeps_every_field_optional_and_separate() -> N
     assert questions["local_institutions"].prompt_text.startswith(
         "6. List relevant local institutions"
     )
-    assert {
-        option.option_code for option in questions["surveyor_assessment"].options
-    } == {"green", "yellow_swap", "red"}
+    assert {option.option_code for option in questions["surveyor_assessment"].options} == {
+        "green",
+        "yellow_swap",
+        "red",
+    }

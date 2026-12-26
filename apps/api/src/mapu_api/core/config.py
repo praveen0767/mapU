@@ -1,5 +1,6 @@
 from typing import Literal
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -15,6 +16,9 @@ class Settings(BaseSettings):
     mfa_pending_ttl_minutes: int = 10
     cookie_secure: bool | None = None
     cookie_samesite: Literal["lax", "strict", "none"] = "lax"
+
+    # Maximum concurrent XLSX report exports (reports router uses a non-blocking semaphore).
+    report_export_max_concurrent: int = Field(default=4, ge=1)
 
     login_rate_limit_attempts: int = 5
     login_rate_limit_window_minutes: int = 15

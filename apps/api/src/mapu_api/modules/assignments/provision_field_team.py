@@ -39,9 +39,7 @@ FIRST_FIELD_DATE = date(2026, 12, 24)
 def load_surveyors_from_env() -> tuple[SurveyorSpec, ...]:
     raw = os.environ.get("MAPU_FIELD_SURVEYORS_JSON", "").strip()
     if not raw:
-        raise RuntimeError(
-            "Provide surveyors explicitly or set MAPU_FIELD_SURVEYORS_JSON."
-        )
+        raise RuntimeError("Provide surveyors explicitly or set MAPU_FIELD_SURVEYORS_JSON.")
     data = json.loads(raw)
     return tuple(
         SurveyorSpec(

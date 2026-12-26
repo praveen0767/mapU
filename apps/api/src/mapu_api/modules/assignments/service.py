@@ -11,6 +11,7 @@ from mapu_api.modules.assignments.formatting import (
     format_short_booth_address,
     format_short_elector_address,
     format_voter_name,
+    voter_search_matches,
 )
 from mapu_api.modules.assignments.models import Assignment, BoothElector, HouseholdReference
 from mapu_api.modules.audit.service import record_audit_event
@@ -692,37 +693,24 @@ def list_booth_electors(
 
     filtered = all_rows
     if search and search.strip():
-        import re
-        import unicodedata
-
-        def _norm_text(val: str) -> str:
-            cleaned = unicodedata.normalize("NFKC", val).lower()
-            cleaned = re.sub(r"[^\w\s]", " ", cleaned)
-            return " ".join(cleaned.split())
-
-        tokens = _norm_text(search).split()
-        if tokens:
-            filtered = [
-                r
-                for r in filtered
-                if all(
-                    tok
-                    in _norm_text(
-                        " ".join(
-                            [
-                                r["full_name"],
-                                r.get("relative_name") or "",
-                                r["address"],
-                                r["short_address"],
-                                r["epic_no"] or "",
-                                str(r["serial_number"]),
-                                r["reference_code"] or "",
-                            ]
-                        )
-                    )
-                    for tok in tokens
-                )
-            ]
+        filtered = [
+            r
+            for r in filtered
+            if voter_search_matches(
+                search,
+                text_fields=(
+                    r["full_name"],
+                    r.get("relative_name"),
+                    r["address"],
+                    r["short_address"],
+                ),
+                identifier_fields=(
+                    r["epic_no"],
+                    r["serial_number"],
+                    r["reference_code"],
+                ),
+            )
+        ]
     if status_filter and status_filter.strip().lower() != "all":
         target = status_filter.strip().lower()
         filtered = [r for r in filtered if r["checkin_status"] == target]

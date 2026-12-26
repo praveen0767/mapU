@@ -89,6 +89,18 @@ def upgrade() -> None:
         sa.column("permission_code", sa.String),
         sa.column("granted_at", sa.DateTime(timezone=True)),
     )
+    # Ensure the CANDIDATE role exists before grants reference it. Older
+    # installations may already have the role, so keep this insert idempotent.
+    op.get_bind().execute(
+        sa.text(
+            "INSERT INTO roles (code, description) VALUES (:code, :description) "
+            "ON CONFLICT (code) DO NOTHING"
+        ),
+        {
+            "code": "CANDIDATE",
+            "description": "Candidate read-only geospatial and published research view",
+        },
+    )
     rp_rows = [
         {"role_code": role_code, "permission_code": perm_code, "granted_at": now}
         for role_code, perms in ROLE_PERMISSIONS.items()

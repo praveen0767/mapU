@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import re
+import unicodedata
+from collections.abc import Iterable
 
 _PIN_RE = re.compile(r"\b\d{6}\b")
 _MULTI_SPACE_RE = re.compile(r"\s+")
@@ -10,6 +12,79 @@ _BOILERPLATE_RE = re.compile(
     r"\b(?:polling\s+station|booth\s+no\.?|part\s+no\.?|constituency|ward\s+no\.?\s*\d+|north\s+goa|goa)\b",
     re.IGNORECASE,
 )
+_APOSTROPHES = ("'", "\u2019", "\u2018", "\u02bc", "`", "\u00b4")
+
+
+def _strip_diacritics(value: str) -> str:
+    decomposed = unicodedata.normalize("NFKD", value)
+    return "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+
+
+def normalize_voter_search_text(value: str | None) -> str:
+    """Normalize text for voter search without changing stored voter records.
+
+    Uses Unicode NFKD, removes combining marks, casefolds, drops apostrophes and
+    replaces all other punctuation with spaces. This makes accented, ALL-CAPS,
+    title-case, hyphenated and apostrophe names match consistently.
+    """
+    if not value:
+        return ""
+    text = _strip_diacritics(str(value)).casefold()
+    for apostrophe in _APOSTROPHES:
+        text = text.replace(apostrophe, "")
+    cleaned = "".join(ch if ch.isalnum() else " " for ch in text)
+    return " ".join(cleaned.split())
+
+
+def _normalize_with_punctuation_spaces(value: str | None) -> str:
+    """Variant that treats apostrophes as separators so "D Souza" also matches "D'Souza"."""
+    if not value:
+        return ""
+    text = _strip_diacritics(str(value)).casefold()
+    cleaned = "".join(ch if ch.isalnum() else " " for ch in text)
+    return " ".join(cleaned.split())
+
+
+def voter_search_tokens(value: str | None) -> list[str]:
+    return normalize_voter_search_text(value).split()
+
+
+def voter_search_matches(
+    query: str | None,
+    *,
+    text_fields: Iterable[str | None],
+    identifier_fields: Iterable[str | int | None] = (),
+) -> bool:
+    """Return True when every query token matches the candidate elector.
+
+    Text fields (names, relative name, address) match on word prefixes, which
+    supports partial names and initials without matching arbitrary substrings.
+    Identifier fields (serial number, EPIC, reference code) keep substring search.
+    """
+    tokens = voter_search_tokens(query)
+    if not tokens:
+        return True
+
+    words: set[str] = set()
+    for field in text_fields:
+        if not field:
+            continue
+        words.update(normalize_voter_search_text(field).split())
+        words.update(_normalize_with_punctuation_spaces(field).split())
+
+    identifiers = " ".join(
+        normalize_voter_search_text(str(field))
+        for field in identifier_fields
+        if field is not None and str(field).strip()
+    )
+
+    for token in tokens:
+        if any(word.startswith(token) for word in words):
+            continue
+        if token in identifiers:
+            continue
+        return False
+    return True
 
 
 def format_voter_name(raw: str | None) -> str | None:
