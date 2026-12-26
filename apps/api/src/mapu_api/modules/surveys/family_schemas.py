@@ -1,0 +1,139 @@
+from datetime import date, datetime
+from typing import Literal
+from uuid import UUID
+
+from pydantic import BaseModel, Field
+
+ColourGrade = Literal["green", "yellow", "red", "not_recorded"]
+
+
+class ElectorSearchItemOut(BaseModel):
+    elector_id: UUID
+    booth_id: UUID
+    booth_code: str
+    booth_name: str
+    booth_short: str
+    serial_number: int
+    full_name: str
+    relative_name: str | None = None
+    house_no: str | None = None
+    short_address: str = "N/A"
+    epic_no: str | None = None
+    age: int | None = None
+    gender: str | None = None
+    submitted_conflict: bool = False
+    submitted_visit_id: UUID | None = None
+
+
+class FamilyMemberIn(BaseModel):
+    elector_id: UUID
+    is_primary: bool = False
+    family_connection: str | None = Field(default=None, max_length=64)
+    colour_grade: ColourGrade = "not_recorded"
+    personal_issue: str | None = Field(default=None, max_length=2000)
+    personal_issue_category: str | None = Field(default=None, max_length=120)
+
+
+class SharedBoothIssuesIn(BaseModel):
+    categories: list[str] = Field(default_factory=list, max_length=20)
+    notes: str | None = Field(default=None, max_length=2000)
+
+
+class FamilyFeedbackIn(BaseModel):
+    comments: str | None = Field(default=None, max_length=2000)
+    suggestions: str | None = Field(default=None, max_length=2000)
+    follow_up_consent: bool = False
+    contact_phone: str | None = Field(default=None, max_length=32)
+
+
+class FamilyInterviewStartRequest(BaseModel):
+    primary_elector_id: UUID
+    booth_id: UUID | None = None
+    survey_version_id: UUID | None = None
+    consent_granted: bool = True
+
+
+class FamilyMembersSaveRequest(BaseModel):
+    version_lock: int = Field(ge=1)
+    members: list[FamilyMemberIn] = Field(min_length=1)
+    shared_booth_issues: SharedBoothIssuesIn = Field(default_factory=SharedBoothIssuesIn)
+    family_feedback: FamilyFeedbackIn = Field(default_factory=FamilyFeedbackIn)
+    submit: bool = False
+
+
+class FamilyMemberOut(BaseModel):
+    id: UUID
+    elector_id: UUID
+    booth_id: UUID
+    booth_code: str
+    booth_short: str
+    serial_number: int
+    full_name: str
+    relative_name: str | None = None
+    short_address: str = "N/A"
+    is_primary: bool
+    family_connection: str | None = None
+    colour_grade: ColourGrade
+    personal_issue: str | None = None
+    personal_issue_category: str | None = None
+    submitted_conflict: bool = False
+
+
+class FamilySurveyDetailOut(BaseModel):
+    visit_id: UUID
+    assignment_id: UUID
+    household_reference_id: UUID
+    reference_code: str | None = None
+    booth_id: UUID
+    booth_code: str
+    booth_name: str
+    booth_short: str
+    survey_version_id: UUID
+    status: Literal["draft", "submitted"]
+    version_lock: int
+    consented_at: datetime
+    last_saved_at: datetime
+    submitted_at: datetime | None = None
+    members: list[FamilyMemberOut]
+    shared_booth_issues: SharedBoothIssuesIn
+    family_feedback: FamilyFeedbackIn
+
+
+class FamilySurveySummaryOut(BaseModel):
+    visit_id: UUID
+    reference_code: str | None = None
+    booth_id: UUID
+    booth_code: str
+    booth_short: str
+    status: Literal["draft", "submitted"]
+    primary_voter_name: str | None = None
+    primary_serial_number: int | None = None
+    member_count: int
+    last_saved_at: datetime
+    submitted_at: datetime | None = None
+
+
+class FamilySurveyReportRowOut(BaseModel):
+    visit_id: UUID
+    booth_id: UUID
+    booth_code: str
+    booth_short: str
+    surveyor_id: UUID
+    surveyor_name: str
+    survey_date_ist: date
+    submission_status: Literal["draft", "submitted"]
+    primary_voter_name: str
+    voter_name: str
+    serial_number: int
+    family_connection: str | None = None
+    colour_grade: ColourGrade
+    personal_issue: str | None = None
+    shared_booth_issues: str | None = None
+    family_feedback: str | None = None
+    consent_status: str
+
+
+class FamilySurveyReportOut(BaseModel):
+    total_rows: int
+    total_families: int
+    rows: list[FamilySurveyReportRowOut]

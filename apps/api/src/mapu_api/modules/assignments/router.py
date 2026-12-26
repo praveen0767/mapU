@@ -67,6 +67,15 @@ from mapu_api.modules.assignments.service import (
 from mapu_api.modules.audit.service import record_audit_event
 from mapu_api.modules.identity.dependencies import AuthContext, get_current_auth
 from mapu_api.modules.organisation.models import Booth, User, UserGeographicScope, UserRole
+from mapu_api.modules.surveys.family_schemas import (
+    ElectorSearchItemOut,
+    FamilyInterviewStartRequest,
+    FamilySurveyDetailOut,
+)
+from mapu_api.modules.surveys.family_service import (
+    search_electors_for_family,
+    start_family_interview,
+)
 
 router = APIRouter(tags=["References & Assignments"])
 
@@ -255,6 +264,66 @@ def start_my_booth_interview(
         request_id=get_request_id(request),
     )
     return AssignmentOut(**item)
+
+
+@router.get("/me/electors/search", response_model=list[ElectorSearchItemOut])
+def search_my_electors(
+    q: str = Query(default="", max_length=120),
+    booth_id: UUID | None = Query(default=None),
+    limit: int = Query(default=20, ge=1, le=20),
+    auth: AuthContext = Depends(require_permission(PERM_VISITS_WRITE_OWN)),
+    db: Session = Depends(get_db),
+) -> list[ElectorSearchItemOut]:
+    allowed_booths = get_authorized_booth_ids(db, auth)
+    return search_electors_for_family(
+        db,
+        authorized_booths=allowed_booths,
+        q=q,
+        booth_id=booth_id,
+        limit=limit,
+    )
+
+
+@router.get("/booths/{booth_id}/electors/search", response_model=list[ElectorSearchItemOut])
+def search_booth_electors(
+    booth_id: UUID,
+    q: str = Query(default="", max_length=120),
+    limit: int = Query(default=20, ge=1, le=20),
+    auth: AuthContext = Depends(require_any_role(*_ELECTOR_ROSTER_ROLES)),
+    db: Session = Depends(get_db),
+) -> list[ElectorSearchItemOut]:
+    allowed_booths = get_authorized_booth_ids(db, auth)
+    if ROLE_ADMIN not in auth.roles:
+        assert_booth_in_scope(db, auth, booth_id)
+    else:
+        allowed_booths = {booth_id}
+    return search_electors_for_family(
+        db,
+        authorized_booths=allowed_booths,
+        q=q,
+        booth_id=booth_id,
+        limit=limit,
+    )
+
+
+@router.post("/me/family-interviews", response_model=FamilySurveyDetailOut, status_code=201)
+def start_my_family_interview(
+    payload: FamilyInterviewStartRequest,
+    request: Request,
+    auth: AuthContext = Depends(require_permission(PERM_VISITS_WRITE_OWN)),
+    db: Session = Depends(get_db),
+) -> FamilySurveyDetailOut:
+    allowed_booths = get_authorized_booth_ids(db, auth)
+    return start_family_interview(
+        db,
+        field_worker_id=auth.user.id,
+        authorized_booths=allowed_booths,
+        primary_elector_id=payload.primary_elector_id,
+        booth_id=payload.booth_id,
+        survey_version_id=payload.survey_version_id,
+        consent_granted=payload.consent_granted,
+        request_id=get_request_id(request),
+    )
 
 
 @router.get("/booths/{booth_id}/electors", response_model=BoothElectorListOut)

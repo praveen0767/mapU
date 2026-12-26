@@ -11,6 +11,7 @@ from sqlalchemy import (
     Integer,
     Numeric,
     String,
+    Text,
     UniqueConstraint,
     text,
 )
@@ -56,8 +57,16 @@ class Visit(Base):
     last_saved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
     submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     idempotency_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    is_family_survey: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False
+    )
+    shared_booth_issues_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    family_feedback_json: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     responses: Mapped[list["Response"]] = relationship(
+        back_populates="visit", cascade="all, delete-orphan", lazy="raise"
+    )
+    family_members: Mapped[list["VisitElector"]] = relationship(
         back_populates="visit", cascade="all, delete-orphan", lazy="raise"
     )
 
@@ -126,3 +135,39 @@ class VisitEvidencePhoto(Base):
     sha256: Mapped[str] = mapped_column(String(64))
     exif_stripped: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
+class VisitElector(Base):
+    """Elector-level family member record linked to a single family survey visit."""
+
+    __tablename__ = "visit_electors"
+    __table_args__ = (
+        UniqueConstraint("visit_id", "elector_id", name="uq_visit_electors_visit_elector"),
+        CheckConstraint(
+            "colour_grade IN ('green', 'yellow', 'red', 'not_recorded')",
+            name="ck_visit_electors_colour_grade",
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    visit_id: Mapped[UUID] = mapped_column(
+        ForeignKey("visits.id", ondelete="CASCADE"), index=True
+    )
+    elector_id: Mapped[UUID] = mapped_column(
+        ForeignKey("booth_electors.id", ondelete="RESTRICT"), index=True
+    )
+    is_primary: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False
+    )
+    family_connection: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    colour_grade: Mapped[str] = mapped_column(
+        String(24), default="not_recorded", server_default=text("'not_recorded'"), nullable=False
+    )
+    personal_issue: Mapped[str | None] = mapped_column(String(2000), nullable=True)
+    personal_issue_category: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, onupdate=utc_now
+    )
+
+    visit: Mapped[Visit] = relationship(back_populates="family_members", lazy="raise")

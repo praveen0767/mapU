@@ -40,6 +40,11 @@ from mapu_api.modules.reports.xlsx_generator import (
     build_safe_filename,
     generate_report_xlsx,
 )
+from mapu_api.modules.surveys.family_schemas import FamilySurveyReportOut
+from mapu_api.modules.surveys.family_service import (
+    build_family_surveys_excel,
+    query_family_survey_report,
+)
 
 XLSX_MIME_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 _export_slots = BoundedSemaphore(settings.report_export_max_concurrent)
@@ -217,6 +222,88 @@ def export_daily_survey_xlsx(
     db.commit()
     export_date = period_start or period_end or resolved_date
     filename = f"mapU_Master_Survey_Responses_{export_date.isoformat()}.xlsx"
+    return Response(
+        content=xlsx_bytes,
+        media_type=XLSX_MIME_TYPE,
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@router.get(
+    "/booths/{booth_id}/family-surveys",
+    response_model=FamilySurveyReportOut,
+    dependencies=_auth_dependencies,
+)
+def get_booth_family_surveys(
+    booth_id: UUID,
+    colour_grade: Literal["green", "yellow", "red", "not_recorded"] | None = Query(default=None),
+    survey_date: date | None = Query(default=None),
+    surveyor_id: UUID | None = Query(default=None),
+    status: Literal["draft", "submitted"] | None = Query(default=None),
+    auth: AuthContext = Depends(require_permission(PERM_GEOGRAPHY_READ)),
+    db: Session = Depends(get_db),
+) -> FamilySurveyReportOut:
+    allowed, _scoped = _scope_booths(db, auth, None, booth_id)
+    return query_family_survey_report(
+        db,
+        authorized_booth_ids=allowed,
+        booth_id=booth_id,
+        colour_grade=colour_grade,
+        survey_date=survey_date,
+        field_worker_id=surveyor_id,
+        status=status,
+    )
+
+
+@router.get(
+    "/family-surveys/export",
+    dependencies=_auth_dependencies,
+)
+def export_family_surveys_xlsx(
+    request: Request,
+    booth_id: UUID | None = Query(default=None),
+    booth_codes: str | None = Query(default=None, description="Comma-separated booth codes e.g. AC01-037,AC01-038"),
+    colour_grade: Literal["green", "yellow", "red", "not_recorded"] | None = Query(default=None),
+    survey_date: date | None = Query(default=None),
+    surveyor_id: UUID | None = Query(default=None),
+    status: Literal["draft", "submitted"] | None = Query(default=None),
+    auth: AuthContext = Depends(require_permission(PERM_GEOGRAPHY_READ)),
+    db: Session = Depends(get_db),
+) -> Response:
+    allowed, _scoped = _scope_booths(db, auth, None, booth_id)
+    parsed_codes = (
+        [c.strip().upper() for c in booth_codes.split(",") if c.strip()]
+        if booth_codes
+        else None
+    )
+    with _report_export_slot():
+        report = query_family_survey_report(
+            db,
+            authorized_booth_ids=allowed,
+            booth_id=booth_id,
+            booth_codes=parsed_codes,
+            colour_grade=colour_grade,
+            survey_date=survey_date,
+            field_worker_id=surveyor_id,
+            status=status,
+        )
+        xlsx_bytes = build_family_surveys_excel(report)
+    record_audit_event(
+        db,
+        actor_user_id=auth.user.id,
+        action="report.family_surveys_exported",
+        target_type="family_survey_export",
+        target_id=booth_id,
+        outcome="success",
+        request_id=get_request_id(request),
+    )
+    db.commit()
+    suffix = survey_date.isoformat() if survey_date else "all"
+    filename = f"mapU_Family_Surveys_{suffix}.xlsx"
     return Response(
         content=xlsx_bytes,
         media_type=XLSX_MIME_TYPE,
