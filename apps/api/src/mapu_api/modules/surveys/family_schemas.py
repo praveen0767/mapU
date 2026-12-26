@@ -32,6 +32,9 @@ class FamilyMemberIn(BaseModel):
     colour_grade: ColourGrade = "not_recorded"
     personal_issue: str | None = Field(default=None, max_length=2000)
     personal_issue_category: str | None = Field(default=None, max_length=120)
+    follow_up_priority: str | None = Field(default=None, max_length=24)
+    remarks: str | None = Field(default=None, max_length=2000)
+    response_status: str | None = Field(default=None, max_length=32)
 
 
 class SharedBoothIssuesIn(BaseModel):
@@ -58,6 +61,8 @@ class FamilyMembersSaveRequest(BaseModel):
     members: list[FamilyMemberIn] = Field(min_length=1)
     shared_booth_issues: SharedBoothIssuesIn = Field(default_factory=SharedBoothIssuesIn)
     family_feedback: FamilyFeedbackIn = Field(default_factory=FamilyFeedbackIn)
+    respondent_name: str | None = Field(default=None, max_length=200)
+    respondent_name_consent: bool = False
     submit: bool = False
 
 
@@ -76,6 +81,9 @@ class FamilyMemberOut(BaseModel):
     colour_grade: ColourGrade
     personal_issue: str | None = None
     personal_issue_category: str | None = None
+    follow_up_priority: str | None = None
+    remarks: str | None = None
+    response_status: str | None = None
     submitted_conflict: bool = False
 
 
@@ -94,6 +102,8 @@ class FamilySurveyDetailOut(BaseModel):
     consented_at: datetime
     last_saved_at: datetime
     submitted_at: datetime | None = None
+    respondent_name: str | None = None
+    respondent_name_consent_at: datetime | None = None
     members: list[FamilyMemberOut]
     shared_booth_issues: SharedBoothIssuesIn
     family_feedback: FamilyFeedbackIn
@@ -118,6 +128,8 @@ class FamilySurveyReportRowOut(BaseModel):
     booth_id: UUID
     booth_code: str
     booth_short: str
+    member_booth_id: UUID
+    member_booth_code: str
     surveyor_id: UUID
     surveyor_name: str
     survey_date_ist: date
@@ -127,6 +139,8 @@ class FamilySurveyReportRowOut(BaseModel):
     serial_number: int
     family_connection: str | None = None
     colour_grade: ColourGrade
+    follow_up_priority: str | None = None
+    personal_issue_category: str | None = None
     personal_issue: str | None = None
     shared_booth_issues: str | None = None
     family_feedback: str | None = None

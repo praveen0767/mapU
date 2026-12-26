@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
@@ -12,7 +12,6 @@ import {
   ClipboardList,
   Clock,
   FileEdit,
-  Loader2,
   MapPin,
   Plus,
   RefreshCw,
@@ -32,9 +31,7 @@ export function FieldWorkerHomePage() {
   const [dailyAssignments, setDailyAssignments] = useState<DailyAssignment[]>([]);
   const [dailyBusyId, setDailyBusyId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-  const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const startLockRef = useRef(false);
 
   const loadDashboard = useCallback(async () => {
     setLoading(true);
@@ -68,14 +65,14 @@ export function FieldWorkerHomePage() {
     }
   };
 
-  const handleStartDaily = async (dailyId: string, boothId: string) => {
+  const handleStartDaily = async (dailyId: string) => {
     setDailyBusyId(dailyId);
     setError(null);
     try {
       await apiRequest<Assignment>(`/me/daily-assignments/${dailyId}/start`, {
         method: 'POST',
       });
-      router.push(`/field/booths/${boothId}`);
+      router.push('/field/family');
     } catch (err) {
       setError(err instanceof ApiError ? err.message : t('mobileSurvey.networkError'));
       setDailyBusyId(null);
@@ -85,37 +82,6 @@ export function FieldWorkerHomePage() {
   useEffect(() => {
     loadDashboard();
   }, [loadDashboard]);
-
-  const handleQuickStartInterview = async () => {
-    if (!dashboard || dashboard.booths.length === 0) return;
-    if (dashboard.booths.length > 1) {
-      router.push('/field/booths');
-      return;
-    }
-    // Single-booth surveyor: open their assigned booth voter roll directly when electors exist
-    const primaryBooth = dashboard.booths[0];
-    if ((primaryBooth.total_electors ?? 0) > 0) {
-      router.push(`/field/booths/${primaryBooth.booth_id}`);
-      return;
-    }
-    if (startLockRef.current) return;
-    startLockRef.current = true;
-    setStarting(true);
-    try {
-      const created = await apiRequest<Assignment>('/me/interviews', {
-        method: 'POST',
-        body: JSON.stringify({
-          booth_id: primaryBooth.booth_id,
-          is_synthetic: true,
-        }),
-      });
-      router.push(`/field/assignments/${created.id}/consent`);
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : t('mobileSurvey.networkError'));
-      setStarting(false);
-      startLockRef.current = false;
-    }
-  };
 
   const todayLabel = new Date().toLocaleDateString(undefined, {
     weekday: 'short',
@@ -134,8 +100,6 @@ export function FieldWorkerHomePage() {
     dashboard && dashboard.constituencies.length > 0
       ? dashboard.constituencies.map((c) => `${c.code} — ${c.name}`).join(', ')
       : t('mobileSurvey.appTitle');
-
-  const startBtnLabel = t('mobileSurvey.startNewInterview').replace(/^\+\s*/, '');
 
   return (
     <SurveyorMobileShell
@@ -218,20 +182,6 @@ export function FieldWorkerHomePage() {
             <Plus className="w-4 h-4 shrink-0" />
             <span>START NEW FAMILY INTERVIEW</span>
           </Link>
-
-          <button
-            type="button"
-            onClick={handleQuickStartInterview}
-            disabled={
-              loading || starting || !dashboard?.active_questionnaire || !dashboard?.booths.length
-            }
-            className="survey-touch-target col-span-2 w-full inline-flex items-center justify-center gap-2 rounded-xl border border-mapu-navy/25 bg-white px-4 py-2.5 text-xs font-semibold text-mapu-navy shadow-xs active:bg-mapu-canvas disabled:opacity-50 transition-colors"
-          >
-            {starting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
-            <span>
-              {starting ? t('mobileSurvey.startingInterview') : startBtnLabel}
-            </span>
-          </button>
 
           <Link
             href="/field/drafts"
@@ -389,7 +339,7 @@ export function FieldWorkerHomePage() {
                       {d.status !== 'completed' && d.status !== 'cancelled' && (
                         <button
                           type="button"
-                          onClick={() => handleStartDaily(d.id, d.booth_id)}
+                          onClick={() => handleStartDaily(d.id)}
                           disabled={dailyBusyId === d.id}
                           className="survey-touch-target flex-1 rounded-xl bg-mapu-navy px-3 py-2 text-xs font-bold text-white disabled:opacity-50"
                         >

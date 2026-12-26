@@ -150,9 +150,7 @@ class VisitElector(Base):
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
-    visit_id: Mapped[UUID] = mapped_column(
-        ForeignKey("visits.id", ondelete="CASCADE"), index=True
-    )
+    visit_id: Mapped[UUID] = mapped_column(ForeignKey("visits.id", ondelete="CASCADE"), index=True)
     elector_id: Mapped[UUID] = mapped_column(
         ForeignKey("booth_electors.id", ondelete="RESTRICT"), index=True
     )
@@ -165,6 +163,9 @@ class VisitElector(Base):
     )
     personal_issue: Mapped[str | None] = mapped_column(String(2000), nullable=True)
     personal_issue_category: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    follow_up_priority: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    remarks: Mapped[str | None] = mapped_column(String(2000), nullable=True)
+    response_status: Mapped[str | None] = mapped_column(String(32), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utc_now, onupdate=utc_now

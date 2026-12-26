@@ -21,12 +21,14 @@ from mapu_api.modules.surveys.family_schemas import (
 )
 from mapu_api.modules.surveys.family_service import (
     build_family_surveys_excel,
+    get_family_survey_detail,
     list_my_family_surveys,
     query_family_survey_report,
     save_family_members_and_survey,
     search_electors_for_family,
     start_family_interview,
 )
+from mapu_api.modules.surveys.models import Visit, VisitElector
 
 
 def _seed_family_fixture(db: Session, elector_count: int = 12):
@@ -68,27 +70,31 @@ def _seed_family_fixture(db: Session, elector_count: int = 12):
     db.add(surveyor)
     db.flush()
 
-    consent = ConsentVersion(
-        version=f"v-{uuid4().hex[:6]}",
-        locale="en",
-        title="Test Consent",
-        notice_text="Consent text",
-        content_hash=uuid4().hex,
-        is_active=True,
-        approved_at=now,
-    )
-    db.add(consent)
-    sv = SurveyVersion(
-        code=f"FAM-TEST-{uuid4().hex[:4]}",
-        version_number=1,
-        title="Family Test",
-        status="published",
-        created_by=surveyor.id,
-        published_by=surveyor.id,
-        published_at=now,
-    )
-    db.add(sv)
-    db.flush()
+    consent = db.query(ConsentVersion).filter(ConsentVersion.is_active.is_(True)).first()
+    if consent is None:
+        consent = ConsentVersion(
+            version=f"v-{uuid4().hex[:6]}",
+            locale="en",
+            title="Test Consent",
+            notice_text="Consent text",
+            content_hash=uuid4().hex,
+            is_active=True,
+            approved_at=now,
+        )
+        db.add(consent)
+
+    sv = db.query(SurveyVersion).filter(SurveyVersion.status == "published").first()
+    if sv is None:
+        sv = SurveyVersion(
+            code=f"FAM-TEST-{uuid4().hex[:4]}",
+            version_number=1,
+            title="Family Test",
+            status="published",
+            created_by=surveyor.id,
+            published_by=surveyor.id,
+            published_at=now,
+        )
+        db.add(sv)
 
     electors_37 = []
     for i in range(1, elector_count + 1):
@@ -102,7 +108,6 @@ def _seed_family_fixture(db: Session, elector_count: int = 12):
             availability_status="available",
             is_synthetic=True,
         )
-        db.add(e)
         electors_37.append(e)
 
     e38 = BoothElector(
@@ -121,7 +126,7 @@ def _seed_family_fixture(db: Session, elector_count: int = 12):
         availability_status="available",
         is_synthetic=True,
     )
-    db.add_all([e38, e99])
+    db.add_all([*electors_37, e38, e99])
     db.flush()
     return booth_37, booth_38, booth_99, surveyor, electors_37, e38, e99
 
@@ -146,7 +151,7 @@ def test_search_and_auto_booth_detection(db_session: Session):
 
 
 def test_family_survey_1_5_10_members_independent_grades_and_export(db_session: Session):
-    booth_37, booth_38, _booth_99, surveyor, electors_37, e38, e99 = _seed_family_fixture(
+    booth_37, booth_38, _booth_99, surveyor, electors_37, e38, _e99 = _seed_family_fixture(
         db_session, elector_count=12
     )
     auth_booths = {booth_37.id, booth_38.id}
@@ -224,15 +229,42 @@ def test_family_survey_1_5_10_members_independent_grades_and_export(db_session: 
     assert draft_5.status == "draft"
     assert len(draft_5.members) == 5
 
-    # Expand to 10 members and submit atomically with Idempotency-Key
-    members_10 = members_5 + [
+
+def test_family_survey_10_members_cross_booth_export(db_session: Session):
+    booth_37, booth_38, _booth_99, surveyor, electors_37, e38, _e99 = _seed_family_fixture(
+        db_session, elector_count=12
+    )
+    auth_booths = {booth_37.id, booth_38.id}
+    started = start_family_interview(
+        db_session,
+        field_worker_id=surveyor.id,
+        authorized_booths=auth_booths,
+        primary_elector_id=electors_37[0].id,
+        consent_granted=True,
+    )
+    members_10 = [
+        FamilyMemberIn(
+            elector_id=electors_37[0].id,
+            is_primary=True,
+            family_connection="Self",
+            colour_grade="green",
+            personal_issue="Job needed",
+            personal_issue_category="Employment / Livelihood",
+        ),
+        FamilyMemberIn(
+            elector_id=e38.id,
+            is_primary=False,
+            family_connection="Brother / Sister",
+            colour_grade="green",
+        ),
+    ] + [
         FamilyMemberIn(
             elector_id=electors_37[idx].id,
             is_primary=False,
             family_connection="Other",
             colour_grade="green" if idx % 2 == 0 else "yellow",
         )
-        for idx in range(4, 9)
+        for idx in range(1, 9)
     ]
     idem_key = f"fam-test-{uuid4().hex}"
     submitted = save_family_members_and_survey(
@@ -241,16 +273,90 @@ def test_family_survey_1_5_10_members_independent_grades_and_export(db_session: 
         field_worker_id=surveyor.id,
         authorized_booths=auth_booths,
         payload=FamilyMembersSaveRequest(
-            version_lock=draft_5.version_lock,
+            version_lock=started.version_lock,
             members=members_10,
-            shared_booth_issues=draft_5.shared_booth_issues,
-            family_feedback=draft_5.family_feedback,
+            shared_booth_issues=SharedBoothIssuesIn(
+                categories=["Roads", "Water supply"],
+                notes="Main road repair needed",
+            ),
+            family_feedback=FamilyFeedbackIn(
+                comments="Good outreach",
+                suggestions="Weekly camp",
+                follow_up_consent=True,
+                contact_phone="9999999999",
+            ),
             submit=True,
         ),
         idempotency_key=idem_key,
     )
     assert submitted.status == "submitted"
     assert len(submitted.members) == 10
+
+    # List my family surveys
+    summaries = list_my_family_surveys(
+        db_session, field_worker_id=surveyor.id, authorized_booths=auth_booths
+    )
+    assert len(summaries) == 1
+    assert summaries[0].member_count == 10
+
+    # Report + Excel export produces 1 row per family member (10 rows) with all 16 columns
+    report = query_family_survey_report(
+        db_session, authorized_booth_ids=auth_booths, booth_id=booth_37.id
+    )
+    assert report.total_families == 1
+    assert report.total_rows == 10
+    xlsx = build_family_surveys_excel(report)
+    wb = load_workbook(BytesIO(xlsx))
+    ws = wb.active
+    assert ws.max_row == 11  # 1 header + 10 member rows
+    assert ws.max_column == 16
+
+    # Cross-booth member (e38) keeps its own member_booth_code (booth_38.code)
+    cross_rows = [r for r in report.rows if r.serial_number == e38.serial_number]
+    assert len(cross_rows) == 1
+    assert cross_rows[0].booth_code == booth_37.code
+    assert cross_rows[0].member_booth_code == booth_38.code
+
+    # Resumed/read detail preserves all saved information
+    detail = get_family_survey_detail(
+        db_session,
+        visit_id=submitted.visit_id,
+        field_worker_id=surveyor.id,
+        authorized_booths=auth_booths,
+    )
+    assert detail.status == "submitted"
+    assert len(detail.members) == 10
+
+
+def test_family_survey_idempotent_retry_and_conflicts(db_session: Session):
+    booth_37, booth_38, _booth_99, surveyor, electors_37, _e38, e99 = _seed_family_fixture(
+        db_session, elector_count=4
+    )
+    auth_booths = {booth_37.id, booth_38.id}
+    started = start_family_interview(
+        db_session,
+        field_worker_id=surveyor.id,
+        authorized_booths=auth_booths,
+        primary_elector_id=electors_37[0].id,
+        consent_granted=True,
+    )
+    members_2 = [
+        FamilyMemberIn(elector_id=electors_37[0].id, is_primary=True, colour_grade="green"),
+        FamilyMemberIn(elector_id=electors_37[1].id, is_primary=False, colour_grade="yellow"),
+    ]
+    idem_key = f"fam-test-{uuid4().hex}"
+    submitted = save_family_members_and_survey(
+        db_session,
+        visit_id=started.visit_id,
+        field_worker_id=surveyor.id,
+        authorized_booths=auth_booths,
+        payload=FamilyMembersSaveRequest(
+            version_lock=started.version_lock,
+            members=members_2,
+            submit=True,
+        ),
+        idempotency_key=idem_key,
+    )
 
     # Idempotent retry returns the same submitted detail
     retried = save_family_members_and_survey(
@@ -260,9 +366,7 @@ def test_family_survey_1_5_10_members_independent_grades_and_export(db_session: 
         authorized_booths=auth_booths,
         payload=FamilyMembersSaveRequest(
             version_lock=submitted.version_lock,
-            members=members_10,
-            shared_booth_issues=draft_5.shared_booth_issues,
-            family_feedback=draft_5.family_feedback,
+            members=members_2,
             submit=True,
         ),
         idempotency_key=idem_key,
@@ -291,24 +395,51 @@ def test_family_survey_1_5_10_members_independent_grades_and_export(db_session: 
         )
     assert exc_unauth.value.status_code == 403
 
-    # List my family surveys
-    summaries = list_my_family_surveys(
-        db_session, field_worker_id=surveyor.id, authorized_booths=auth_booths
-    )
-    assert len(summaries) == 1
-    assert summaries[0].member_count == 10
 
-    # Report + Excel export produces 1 row per family member (10 rows) with all 14 columns
-    report = query_family_survey_report(
-        db_session, authorized_booth_ids=auth_booths, booth_id=booth_37.id
+def test_primary_only_partial_submission_and_consent_declined(db_session: Session):
+    booth_37, _b38, _b99, surveyor, electors_37, _e38, _e99 = _seed_family_fixture(db_session)
+    auth_booths = {booth_37.id}
+
+    # Consent declined does NOT create Visit or VisitElector records
+    with pytest.raises(AppError) as exc_declined:
+        start_family_interview(
+            db_session,
+            field_worker_id=surveyor.id,
+            authorized_booths=auth_booths,
+            primary_elector_id=electors_37[0].id,
+            consent_granted=False,
+        )
+    assert exc_declined.value.code == "CONSENT_DECLINED"
+    assert db_session.query(Visit).filter(Visit.field_worker_id == surveyor.id).count() == 0
+    assert db_session.query(VisitElector).count() == 0
+
+    # Primary-only interview with zero additional members & all optional fields blank submits cleanly
+    started = start_family_interview(
+        db_session,
+        field_worker_id=surveyor.id,
+        authorized_booths=auth_booths,
+        primary_elector_id=electors_37[0].id,
+        consent_granted=True,
     )
-    assert report.total_families == 1
-    assert report.total_rows == 10
-    xlsx = build_family_surveys_excel(report)
-    wb = load_workbook(BytesIO(xlsx))
-    ws = wb.active
-    assert ws.max_row == 11  # 1 header + 10 member rows
-    assert ws.max_column == 14
+    submitted = save_family_members_and_survey(
+        db_session,
+        visit_id=started.visit_id,
+        field_worker_id=surveyor.id,
+        authorized_booths=auth_booths,
+        payload=FamilyMembersSaveRequest(
+            version_lock=started.version_lock,
+            members=[
+                FamilyMemberIn(
+                    elector_id=electors_37[0].id,
+                    is_primary=True,
+                    colour_grade="not_recorded",
+                )
+            ],
+            submit=True,
+        ),
+    )
+    assert submitted.status == "submitted"
+    assert len(submitted.members) == 1
 
 
 def test_duplicate_member_rejected_in_same_family(db_session: Session):

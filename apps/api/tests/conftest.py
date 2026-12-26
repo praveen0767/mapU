@@ -15,7 +15,8 @@ def db_session() -> Generator[Session, None, None]:
     url = os.environ.get("MAPU_DATABASE_URL")
     if not url:
         pytest.skip("MAPU_DATABASE_URL is not configured")
-    engine = create_engine(url, pool_pre_ping=True)
+    connect_args = {"prepare_threshold": None} if url.startswith("postgresql+psycopg") else {}
+    engine = create_engine(url, pool_pre_ping=True, connect_args=connect_args)
     connection = engine.connect()
     transaction = connection.begin()
     session = Session(

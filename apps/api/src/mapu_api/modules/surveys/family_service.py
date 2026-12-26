@@ -11,7 +11,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 from sqlalchemy import String, and_, cast, delete, or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from mapu_api.core.errors import AppError
 from mapu_api.modules.assignments.formatting import (
@@ -110,9 +110,7 @@ def search_electors_for_family(
                     cast(BoothElector.serial_number, String).ilike(pattern),
                 )
             )
-        stmt = stmt.where(and_(*token_filters)).order_by(
-            Booth.code, BoothElector.serial_number
-        )
+        stmt = stmt.where(and_(*token_filters)).order_by(Booth.code, BoothElector.serial_number)
     else:
         return []
 
@@ -219,6 +217,9 @@ def _build_family_detail(db: Session, visit: Visit) -> FamilySurveyDetailOut:
             colour_grade=ve.colour_grade,  # type: ignore[arg-type]
             personal_issue=ve.personal_issue,
             personal_issue_category=ve.personal_issue_category,
+            follow_up_priority=ve.follow_up_priority,
+            remarks=ve.remarks,
+            response_status=ve.response_status,
             submitted_conflict=be.id in conflict_ids,
         )
         for ve, be, member_booth in ve_rows
@@ -241,10 +242,10 @@ def _build_family_detail(db: Session, visit: Visit) -> FamilySurveyDetailOut:
         consented_at=visit.consented_at,
         last_saved_at=visit.last_saved_at,
         submitted_at=visit.submitted_at,
+        respondent_name=visit.respondent_name,
+        respondent_name_consent_at=visit.respondent_name_consent_at,
         members=members,
-        shared_booth_issues=_parse_json_model(
-            visit.shared_booth_issues_json, SharedBoothIssuesIn
-        ),
+        shared_booth_issues=_parse_json_model(visit.shared_booth_issues_json, SharedBoothIssuesIn),
         family_feedback=_parse_json_model(visit.family_feedback_json, FamilyFeedbackIn),
     )
 
@@ -333,7 +334,9 @@ def start_family_interview(
     if survey_version_id is not None:
         sv = db.get(SurveyVersion, survey_version_id)
         if sv is None or sv.status != "published":
-            raise AppError(409, "SURVEY_NOT_PUBLISHED", "Requested survey version is not published.")
+            raise AppError(
+                409, "SURVEY_NOT_PUBLISHED", "Requested survey version is not published."
+            )
     else:
         sv = db.scalar(
             select(SurveyVersion)
@@ -439,19 +442,17 @@ def save_family_members_and_survey(
     idempotency_key: str | None = None,
     request_id: str | None = None,
 ) -> FamilySurveyDetailOut:
-    if payload.submit and idempotency_key:
-        prior = db.scalar(
-            select(Visit).where(
-                Visit.field_worker_id == field_worker_id,
-                Visit.idempotency_key == idempotency_key,
-            )
-        )
-        if prior is not None and prior.id == visit_id and prior.status == "submitted":
-            return _build_family_detail(db, prior)
-
     visit = db.get(Visit, visit_id)
     if visit is None:
         raise AppError(404, "VISIT_NOT_FOUND", "Visit not found.")
+    if (
+        payload.submit
+        and idempotency_key
+        and visit.status == "submitted"
+        and visit.idempotency_key == idempotency_key
+        and visit.field_worker_id == field_worker_id
+    ):
+        return _build_family_detail(db, visit)
     assignment = db.get(Assignment, visit.assignment_id)
     if (
         visit.field_worker_id != field_worker_id
@@ -484,8 +485,7 @@ def save_family_members_and_survey(
         raise AppError(422, "MULTIPLE_PRIMARY_VOTERS", "Only one primary voter may be selected.")
 
     electors = {
-        e.id: e
-        for e in db.scalars(select(BoothElector).where(BoothElector.id.in_(seen_ids)))
+        e.id: e for e in db.scalars(select(BoothElector).where(BoothElector.id.in_(seen_ids)))
     }
     if len(electors) != len(seen_ids):
         raise AppError(404, "ELECTOR_NOT_FOUND", "One or more selected voters were not found.")
@@ -520,6 +520,16 @@ def save_family_members_and_survey(
     visit.is_family_survey = True
     visit.shared_booth_issues_json = payload.shared_booth_issues.model_dump_json()
     visit.family_feedback_json = payload.family_feedback.model_dump_json()
+    if (
+        payload.respondent_name_consent
+        and payload.respondent_name
+        and payload.respondent_name.strip()
+    ):
+        visit.respondent_name = payload.respondent_name.strip()
+        visit.respondent_name_consent_at = visit.respondent_name_consent_at or now
+    else:
+        visit.respondent_name = None
+        visit.respondent_name_consent_at = None
     visit.last_saved_at = now
     visit.version_lock += 1
 
@@ -539,6 +549,9 @@ def save_family_members_and_survey(
                 personal_issue_category=(
                     m.personal_issue_category.strip() if m.personal_issue_category else None
                 ),
+                follow_up_priority=(m.follow_up_priority.strip() if m.follow_up_priority else None),
+                remarks=(m.remarks.strip() if m.remarks else None),
+                response_status=(m.response_status.strip() if m.response_status else None),
             )
         )
 
@@ -686,29 +699,49 @@ def query_family_survey_report(
     if not authorized_booth_ids:
         return FamilySurveyReportOut(total_rows=0, total_families=0, rows=[])
 
-    target_booths = authorized_booth_ids
-    if booth_id is not None:
-        if booth_id not in authorized_booth_ids:
-            raise AppError(403, "FORBIDDEN", "Booth is outside your authorised scope.")
-        target_booths = {booth_id}
+    if booth_id is not None and booth_id not in authorized_booth_ids:
+        raise AppError(403, "FORBIDDEN", "Booth is outside your authorised scope.")
+
+    primary_booth = aliased(Booth)
+    member_booth = aliased(Booth)
 
     stmt = (
-        select(VisitElector, Visit, Assignment, Booth, BoothElector, User, ConsentDisposition)
+        select(
+            VisitElector,
+            Visit,
+            Assignment,
+            primary_booth,
+            member_booth,
+            BoothElector,
+            User,
+            ConsentDisposition,
+        )
         .join(Visit, Visit.id == VisitElector.visit_id)
         .join(Assignment, Assignment.id == Visit.assignment_id)
-        .join(Booth, Booth.id == Assignment.booth_id)
+        .join(primary_booth, primary_booth.id == Assignment.booth_id)
         .join(BoothElector, BoothElector.id == VisitElector.elector_id)
+        .join(member_booth, member_booth.id == BoothElector.booth_id)
         .join(User, User.id == Visit.field_worker_id)
         .outerjoin(ConsentDisposition, ConsentDisposition.assignment_id == Assignment.id)
         .where(
             Visit.is_family_survey.is_(True),
-            Assignment.booth_id.in_(target_booths),
+            Assignment.booth_id.in_(authorized_booth_ids),
+            BoothElector.booth_id.in_(authorized_booth_ids),
         )
-        .order_by(Booth.code.asc(), Visit.last_saved_at.desc(), VisitElector.is_primary.desc(), BoothElector.serial_number.asc())
+        .order_by(
+            primary_booth.code.asc(),
+            Visit.last_saved_at.desc(),
+            VisitElector.is_primary.desc(),
+            BoothElector.serial_number.asc(),
+        )
     )
 
+    if booth_id is not None:
+        stmt = stmt.where(or_(Assignment.booth_id == booth_id, BoothElector.booth_id == booth_id))
     if booth_codes:
-        stmt = stmt.where(Booth.code.in_(booth_codes))
+        stmt = stmt.where(
+            or_(primary_booth.code.in_(booth_codes), member_booth.code.in_(booth_codes))
+        )
     if colour_grade:
         stmt = stmt.where(VisitElector.colour_grade == colour_grade)
     if field_worker_id:
@@ -728,7 +761,7 @@ def query_family_survey_report(
         return FamilySurveyReportOut(total_rows=0, total_families=0, rows=[])
 
     # Identify primary voter per visit
-    visit_ids = {v.id for _, v, _, _, _, _, _ in raw_rows}
+    visit_ids = {v.id for _, v, _, _, _, _, _, _ in raw_rows}
     primary_map: dict[UUID, str] = {}
     for ve, be in db.execute(
         select(VisitElector, BoothElector)
@@ -738,16 +771,18 @@ def query_family_survey_report(
         primary_map[ve.visit_id] = format_voter_name(be.full_name) or be.full_name
 
     report_rows: list[FamilySurveyReportRowOut] = []
-    for ve, visit, assignment, booth, be, user, consent in raw_rows:
+    for ve, visit, _assignment, p_booth, m_booth, be, user, consent in raw_rows:
         ts = (visit.submitted_at or visit.last_saved_at).astimezone(_IST)
         report_rows.append(
             FamilySurveyReportRowOut(
                 visit_id=visit.id,
-                booth_id=booth.id,
-                booth_code=booth.code,
+                booth_id=p_booth.id,
+                booth_code=p_booth.code,
                 booth_short=format_short_booth_address(
-                    booth_code=booth.code, booth_name=booth.display_name
+                    booth_code=p_booth.code, booth_name=p_booth.display_name
                 ),
+                member_booth_id=m_booth.id,
+                member_booth_code=m_booth.code,
                 surveyor_id=user.id,
                 surveyor_name=user.display_name,
                 survey_date_ist=ts.date(),
@@ -759,8 +794,11 @@ def query_family_survey_report(
                 serial_number=be.serial_number,
                 family_connection=ve.family_connection,
                 colour_grade=ve.colour_grade,  # type: ignore[arg-type]
+                follow_up_priority=ve.follow_up_priority,
+                personal_issue_category=ve.personal_issue_category,
                 personal_issue=ve.personal_issue,
-                shared_booth_issues=_format_shared_issues_text(visit.shared_booth_issues_json) or None,
+                shared_booth_issues=_format_shared_issues_text(visit.shared_booth_issues_json)
+                or None,
                 family_feedback=_format_feedback_text(visit.family_feedback_json) or None,
                 consent_status=consent.outcome if consent else "granted",
             )
@@ -779,16 +817,18 @@ def build_family_surveys_excel(report: FamilySurveyReportOut) -> bytes:
     ws.title = "Family Surveys"
 
     headers = [
-        "Survey ID / Visit ID",
-        "Booth Number / Code",
+        "Family Interview ID",
+        "Family/Primary Booth Code",
+        "Individual Member Booth Code",
         "Surveyor Name",
-        "Survey Date (IST)",
+        "Survey Date",
         "Submission Status",
         "Primary Voter Name",
-        "Voter Name",
+        "Family Member Voter Name",
         "Electoral Serial Number",
-        "Family Connection",
-        "Colour Grade",
+        "Family Relationship",
+        "Issue Follow-up Priority",
+        "Personal Issue Category",
         "Personal Issue",
         "Shared Booth Issues",
         "Family Feedback",
@@ -808,6 +848,7 @@ def build_family_surveys_excel(report: FamilySurveyReportOut) -> bytes:
             [
                 safe_excel_cell(str(row.visit_id)),
                 safe_excel_cell(row.booth_code),
+                safe_excel_cell(row.member_booth_code),
                 safe_excel_cell(row.surveyor_name),
                 safe_excel_cell(row.survey_date_ist.isoformat()),
                 safe_excel_cell(row.submission_status),
@@ -815,7 +856,8 @@ def build_family_surveys_excel(report: FamilySurveyReportOut) -> bytes:
                 safe_excel_cell(row.voter_name),
                 row.serial_number,
                 safe_excel_cell(row.family_connection or ""),
-                safe_excel_cell(row.colour_grade),
+                safe_excel_cell(row.follow_up_priority or row.colour_grade),
+                safe_excel_cell(row.personal_issue_category or ""),
                 safe_excel_cell(row.personal_issue or ""),
                 safe_excel_cell(row.shared_booth_issues or ""),
                 safe_excel_cell(row.family_feedback or ""),

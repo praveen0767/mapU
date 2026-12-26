@@ -1532,6 +1532,9 @@ export interface FamilyMemberInput {
   colour_grade: ColourGrade;
   personal_issue: string | null;
   personal_issue_category: string | null;
+  follow_up_priority?: string | null;
+  remarks?: string | null;
+  response_status?: string | null;
 }
 
 export interface SharedBoothIssues {
@@ -1573,6 +1576,8 @@ export interface FamilySurveyDetail {
   consented_at: string;
   last_saved_at: string;
   submitted_at: string | null;
+  respondent_name?: string | null;
+  respondent_name_consent_at?: string | null;
   members: FamilyMemberOut[];
   shared_booth_issues: SharedBoothIssues;
   family_feedback: FamilyFeedback;

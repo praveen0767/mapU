@@ -266,7 +266,9 @@ def get_booth_family_surveys(
 def export_family_surveys_xlsx(
     request: Request,
     booth_id: UUID | None = Query(default=None),
-    booth_codes: str | None = Query(default=None, description="Comma-separated booth codes e.g. AC01-037,AC01-038"),
+    booth_codes: str | None = Query(
+        default=None, description="Comma-separated booth codes e.g. AC01-037,AC01-038"
+    ),
     colour_grade: Literal["green", "yellow", "red", "not_recorded"] | None = Query(default=None),
     survey_date: date | None = Query(default=None),
     surveyor_id: UUID | None = Query(default=None),
@@ -276,9 +278,7 @@ def export_family_surveys_xlsx(
 ) -> Response:
     allowed, _scoped = _scope_booths(db, auth, None, booth_id)
     parsed_codes = (
-        [c.strip().upper() for c in booth_codes.split(",") if c.strip()]
-        if booth_codes
-        else None
+        [c.strip().upper() for c in booth_codes.split(",") if c.strip()] if booth_codes else None
     )
     with _report_export_slot():
         report = query_family_survey_report(

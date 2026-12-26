@@ -7,6 +7,7 @@ import {
   AlertCircle,
   AlertTriangle,
   ArrowLeft,
+  Camera,
   CheckCircle2,
   CloudOff,
   Loader2,
@@ -33,6 +34,7 @@ import type {
   FamilySurveyDetail,
   FamilySurveySummary,
   SharedBoothIssues,
+  VisitEvidencePhoto,
 } from '../types';
 
 const FAMILY_CONNECTIONS = [
@@ -73,17 +75,17 @@ const COLOUR_OPTIONS: Array<{
 }> = [
   {
     value: 'green',
-    label: 'Green',
+    label: 'Green · No follow-up',
     activeClass: 'bg-emerald-600 text-white border-emerald-700 shadow-xs',
   },
   {
     value: 'yellow',
-    label: 'Yellow (swap)',
+    label: 'Yellow · Follow-up requested',
     activeClass: 'bg-amber-500 text-white border-amber-600 shadow-xs',
   },
   {
     value: 'red',
-    label: 'Red',
+    label: 'Red · Urgent issue',
     activeClass: 'bg-rose-600 text-white border-rose-700 shadow-xs',
   },
   {
@@ -92,6 +94,15 @@ const COLOUR_OPTIONS: Array<{
     activeClass: 'bg-slate-700 text-white border-slate-800 shadow-xs',
   },
 ];
+
+const FOLLOW_UP_PRIORITIES = ['Not specified', 'Normal', 'High', 'Urgent'] as const;
+
+const RESPONSE_STATUS_OPTIONS = [
+  { value: '', label: 'Blank' },
+  { value: 'not_applicable', label: 'Not applicable' },
+  { value: 'prefer_not_to_answer', label: 'Prefer not to answer' },
+  { value: 'none', label: 'None (no issue)' },
+] as const;
 
 interface MemberCardState extends FamilyMemberInput {
   full_name: string;
@@ -114,13 +125,23 @@ export function FamilySurveyPage() {
   const searchParams = useSearchParams();
   const initialVisitId = searchParams?.get('visitId') || null;
 
-  // Step 1: Primary voter search & consent gate
+  // Step 1: Primary voter search & consent gate (defaults to false — explicit consent required)
   const [primaryQuery, setPrimaryQuery] = useState('');
   const [primaryResults, setPrimaryResults] = useState<ElectorSearchItem[]>([]);
   const [searchingPrimary, setSearchingPrimary] = useState(false);
   const [selectedPrimary, setSelectedPrimary] = useState<ElectorSearchItem | null>(null);
-  const [consentGranted, setConsentGranted] = useState(true);
+  const [consentGranted, setConsentGranted] = useState(false);
   const [starting, setStarting] = useState(false);
+  const [declining, setDeclining] = useState(false);
+
+  // Optional respondent name (separate consent)
+  const [respondentName, setRespondentName] = useState('');
+  const [respondentNameConsent, setRespondentNameConsent] = useState(false);
+
+  // Optional issue-photo evidence
+  const [photos, setPhotos] = useState<VisitEvidencePhoto[]>([]);
+  const [photoPurposeAck, setPhotoPurposeAck] = useState(false);
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
 
   // Recent family drafts
   const [recentDrafts, setRecentDrafts] = useState<FamilySurveySummary[]>([]);
@@ -167,6 +188,9 @@ export function FamilySurveyPage() {
       colour_grade: m.colour_grade,
       personal_issue: m.personal_issue ?? '',
       personal_issue_category: m.personal_issue_category ?? '',
+      follow_up_priority: m.follow_up_priority ?? '',
+      remarks: m.remarks ?? '',
+      response_status: m.response_status ?? '',
       full_name: m.full_name,
       serial_number: m.serial_number,
       booth_id: m.booth_id,
@@ -186,6 +210,17 @@ export function FamilySurveyPage() {
       follow_up_consent: Boolean(detail.family_feedback?.follow_up_consent),
       contact_phone: detail.family_feedback?.contact_phone ?? '',
     });
+    setRespondentName(detail.respondent_name ?? '');
+    setRespondentNameConsent(Boolean(detail.respondent_name_consent_at));
+
+    try {
+      const evidenceList = await apiRequest<VisitEvidencePhoto[]>(
+        `/visits/${detail.visit_id}/evidence`
+      );
+      setPhotos(evidenceList);
+    } catch {
+      setPhotos([]);
+    }
 
     // Check if there is an unsynced local IndexedDB payload for this visit
     const pending = await getPendingFamilySubmission(detail.visit_id);
@@ -290,7 +325,7 @@ export function FamilySurveyPage() {
   }, [memberQuery, showAddSearch]);
 
   const handleStartFamilyInterview = async () => {
-    if (!selectedPrimary) return;
+    if (!selectedPrimary || !consentGranted) return;
     setStarting(true);
     setError(null);
     setNotice(null);
@@ -299,7 +334,7 @@ export function FamilySurveyPage() {
         method: 'POST',
         body: JSON.stringify({
           primary_elector_id: selectedPrimary.elector_id,
-          consent_granted: consentGranted,
+          consent_granted: true,
         }),
       });
       await hydrateFromDetail(detail);
@@ -309,6 +344,69 @@ export function FamilySurveyPage() {
       );
     } finally {
       setStarting(false);
+    }
+  };
+
+  const handleDeclineConsent = async () => {
+    if (!selectedPrimary) return;
+    setDeclining(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await apiRequest('/me/family-interviews', {
+        method: 'POST',
+        body: JSON.stringify({
+          primary_elector_id: selectedPrimary.elector_id,
+          consent_granted: false,
+        }),
+      });
+      setNotice('Consent declined recorded. No voter-linked survey record was created.');
+    } catch (err) {
+      if (err instanceof ApiError && err.code === 'CONSENT_DECLINED') {
+        setSelectedPrimary(null);
+        setPrimaryQuery('');
+        setPrimaryResults([]);
+        setConsentGranted(false);
+        setNotice('Consent declined recorded. No voter-linked survey record was created.');
+      } else {
+        setError(err instanceof ApiError ? err.message : 'Could not record consent decline.');
+      }
+    } finally {
+      setDeclining(false);
+    }
+  };
+
+  const handlePhotoUpload = async (file: File | null) => {
+    if (!visit || !file || !photoPurposeAck) return;
+    setUploadingPhoto(true);
+    setError(null);
+    try {
+      const formData = new FormData();
+      formData.append('file', file);
+      formData.append('purpose_acknowledged', 'true');
+      const csrfMatch = document.cookie.match(/(?:^|; )mapu_csrf=([^;]*)/);
+      const headers: Record<string, string> = {};
+      if (csrfMatch) headers['X-CSRF-Token'] = decodeURIComponent(csrfMatch[1]);
+      const res = await fetch(
+        `${process.env.NEXT_PUBLIC_API_URL || '/api/v1'}/visits/${visit.visit_id}/evidence`,
+        {
+          method: 'POST',
+          credentials: 'include',
+          headers,
+          body: formData,
+        }
+      );
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new ApiError(res.status, body.code || 'UPLOAD_FAILED', body.message || 'Photo upload failed.');
+      }
+      const uploaded: VisitEvidencePhoto = await res.json();
+      setPhotos((prev) => [...prev, uploaded]);
+      setNotice('Infrastructure photo attached.');
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Photo upload failed.');
+    } finally {
+      setUploadingPhoto(false);
     }
   };
 
@@ -378,6 +476,9 @@ export function FamilySurveyPage() {
       colour_grade: m.colour_grade,
       personal_issue: m.personal_issue?.trim() || null,
       personal_issue_category: m.personal_issue_category?.trim() || null,
+      follow_up_priority: m.follow_up_priority?.trim() || null,
+      remarks: m.remarks?.trim() || null,
+      response_status: m.response_status?.trim() || null,
     }));
 
     const cleanedIssues: SharedBoothIssues = {
@@ -416,6 +517,8 @@ export function FamilySurveyPage() {
             members: payloadMembers,
             shared_booth_issues: cleanedIssues,
             family_feedback: cleanedFeedback,
+            respondent_name: respondentNameConsent ? respondentName.trim() || null : null,
+            respondent_name_consent: respondentNameConsent,
             submit,
           }),
         }
@@ -482,26 +585,39 @@ export function FamilySurveyPage() {
             <span>Back to Home</span>
           </Link>
           {syncBadge !== 'idle' && (
-            <span
-              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
-                syncBadge === 'synced'
-                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+            <div className="flex items-center gap-1.5">
+              <span
+                className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                  syncBadge === 'synced'
+                    ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                    : syncBadge === 'pending_sync'
+                      ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                      : 'bg-rose-50 text-rose-700 border border-rose-200'
+                }`}
+              >
+                {syncBadge === 'synced' ? (
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                ) : (
+                  <CloudOff className="w-3.5 h-3.5" />
+                )}
+                {syncBadge === 'synced'
+                  ? 'Synced'
                   : syncBadge === 'pending_sync'
-                    ? 'bg-amber-50 text-amber-800 border border-amber-200'
-                    : 'bg-rose-50 text-rose-700 border border-rose-200'
-              }`}
-            >
-              {syncBadge === 'synced' ? (
-                <CheckCircle2 className="w-3.5 h-3.5" />
-              ) : (
-                <CloudOff className="w-3.5 h-3.5" />
-              )}
-              {syncBadge === 'synced'
-                ? 'Synced'
-                : syncBadge === 'pending_sync'
-                  ? 'Pending Sync'
-                  : 'Sync Failed — Retry'}
-            </span>
+                    ? 'Pending Sync'
+                    : 'Sync Failed — Retry'}
+              </span>
+              {(syncBadge === 'failed' || syncBadge === 'pending_sync') &&
+                visit?.status === 'draft' && (
+                  <button
+                    type="button"
+                    disabled={saving || submitting}
+                    onClick={() => void persistFamilySurvey(false)}
+                    className="text-[11px] font-bold text-mapu-navy underline"
+                  >
+                    Retry Sync
+                  </button>
+                )}
+            </div>
           )}
         </div>
 
@@ -624,19 +740,29 @@ export function FamilySurveyPage() {
                     </span>
                   </label>
 
-                  <button
-                    type="button"
-                    onClick={handleStartFamilyInterview}
-                    disabled={starting}
-                    className="survey-touch-target w-full rounded-xl bg-mapu-navy px-4 py-3 text-sm font-bold text-white flex items-center justify-center gap-2 disabled:opacity-50"
-                  >
-                    {starting ? (
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                    ) : (
-                      <Users className="w-4 h-4" />
-                    )}
-                    <span>{starting ? 'Starting…' : 'Start Family Survey'}</span>
-                  </button>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={handleStartFamilyInterview}
+                      disabled={starting || declining || !consentGranted}
+                      className="survey-touch-target w-full rounded-xl bg-mapu-navy px-4 py-3 text-sm font-bold text-white flex items-center justify-center gap-2 disabled:opacity-50"
+                    >
+                      {starting ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <Users className="w-4 h-4" />
+                      )}
+                      <span>{starting ? 'Starting…' : 'Start Family Survey'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleDeclineConsent}
+                      disabled={starting || declining}
+                      className="survey-touch-target w-full rounded-xl border border-rose-300 bg-white px-4 py-3 text-sm font-semibold text-rose-700 flex items-center justify-center gap-2 disabled:opacity-50"
+                    >
+                      {declining ? 'Recording…' : 'Consent Declined'}
+                    </button>
+                  </div>
                 </div>
               )}
             </section>
@@ -925,6 +1051,48 @@ export function FamilySurveyPage() {
                       placeholder="Personal issue for this voter (if any)"
                       className="w-full rounded-lg border border-mapu-border bg-mapu-canvas px-3 py-2 text-sm text-mapu-navy focus:bg-white focus:outline-none"
                     />
+                    <div className="grid grid-cols-2 gap-2">
+                      <select
+                        disabled={visit.status === 'submitted'}
+                        value={m.response_status || ''}
+                        onChange={(e) =>
+                          updateMember(m.elector_id, { response_status: e.target.value })
+                        }
+                        className="w-full rounded-lg border border-mapu-border bg-mapu-canvas px-2.5 py-2 text-xs text-mapu-navy"
+                        aria-label="Response status"
+                      >
+                        {RESPONSE_STATUS_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            Status: {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                      <select
+                        disabled={visit.status === 'submitted'}
+                        value={m.follow_up_priority || 'Not specified'}
+                        onChange={(e) =>
+                          updateMember(m.elector_id, { follow_up_priority: e.target.value })
+                        }
+                        className="w-full rounded-lg border border-mapu-border bg-mapu-canvas px-2.5 py-2 text-xs text-mapu-navy"
+                        aria-label="Follow-up priority"
+                      >
+                        {FOLLOW_UP_PRIORITIES.map((p) => (
+                          <option key={p} value={p}>
+                            Priority: {p}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <input
+                      type="text"
+                      disabled={visit.status === 'submitted'}
+                      value={m.remarks || ''}
+                      onChange={(e) =>
+                        updateMember(m.elector_id, { remarks: e.target.value })
+                      }
+                      placeholder="Optional additional remarks"
+                      className="w-full rounded-lg border border-mapu-border bg-mapu-canvas px-3 py-2 text-xs text-mapu-navy focus:bg-white focus:outline-none"
+                    />
                   </div>
                 </div>
               ))}
@@ -1023,6 +1191,80 @@ export function FamilySurveyPage() {
                   placeholder="Optional phone number"
                   className="w-full rounded-lg border border-mapu-border bg-mapu-canvas px-3 py-2 text-sm text-mapu-navy focus:bg-white focus:outline-none"
                 />
+              )}
+              <div className="pt-2 border-t border-mapu-border space-y-2">
+                <label className="flex items-center gap-2 text-xs text-mapu-navy cursor-pointer">
+                  <input
+                    type="checkbox"
+                    disabled={visit.status === 'submitted'}
+                    checked={respondentNameConsent}
+                    onChange={(e) => setRespondentNameConsent(e.target.checked)}
+                    className="h-4 w-4 rounded border-mapu-border accent-mapu-navy"
+                  />
+                  <span>Respondent separately agrees to record their name (optional)</span>
+                </label>
+                {respondentNameConsent && (
+                  <input
+                    type="text"
+                    disabled={visit.status === 'submitted'}
+                    value={respondentName}
+                    onChange={(e) => setRespondentName(e.target.value)}
+                    placeholder="Optional respondent name"
+                    className="w-full rounded-lg border border-mapu-border bg-mapu-canvas px-3 py-2 text-sm text-mapu-navy focus:bg-white focus:outline-none"
+                  />
+                )}
+              </div>
+            </section>
+
+            {/* Optional Issue-Photo Evidence (Public Infrastructure Only) */}
+            <section className="rounded-xl border border-mapu-border bg-white p-4 shadow-xs space-y-2.5">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-bold text-mapu-navy inline-flex items-center gap-1.5">
+                  <Camera className="w-4 h-4" />
+                  <span>Optional Issue-Photo Evidence</span>
+                </h3>
+                <span className="text-[11px] text-mapu-muted">{photos.length} attached</span>
+              </div>
+              <p className="text-xs text-mapu-muted">
+                Physical infrastructure and public-service issues only. No voters, faces, electoral
+                IDs, or private interiors. EXIF metadata is stripped automatically.
+              </p>
+              {visit.status === 'draft' && (
+                <>
+                  <label className="flex items-start gap-2 text-xs text-mapu-navy cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={photoPurposeAck}
+                      onChange={(e) => setPhotoPurposeAck(e.target.checked)}
+                      className="mt-0.5 h-4 w-4 rounded border-mapu-border accent-mapu-navy"
+                    />
+                    <span>
+                      I confirm this photo shows a physical public-service/infrastructure issue only.
+                    </span>
+                  </label>
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    disabled={!photoPurposeAck || uploadingPhoto}
+                    onChange={(e) => void handlePhotoUpload(e.target.files?.[0] || null)}
+                    className="block w-full text-xs text-mapu-muted file:mr-3 file:rounded-lg file:border-0 file:bg-mapu-navy file:px-3 file:py-2 file:text-xs file:font-semibold file:text-white disabled:opacity-50"
+                  />
+                </>
+              )}
+              {photos.length > 0 && (
+                <ul className="space-y-1 text-xs text-mapu-navy">
+                  {photos.map((p) => (
+                    <li
+                      key={p.id}
+                      className="flex items-center justify-between bg-mapu-canvas rounded-lg px-2.5 py-1.5"
+                    >
+                      <span className="truncate">{p.original_filename}</span>
+                      <span className="text-[10px] text-emerald-700 font-semibold shrink-0">
+                        EXIF stripped
+                      </span>
+                    </li>
+                  ))}
+                </ul>
               )}
             </section>
 
