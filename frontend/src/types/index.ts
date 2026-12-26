@@ -1504,3 +1504,90 @@ export interface VisitEvidencePhoto {
   created_at: string;
   access_url: string | null;
 }
+
+export type ColourGrade = 'green' | 'yellow' | 'red' | 'not_recorded';
+
+export interface ElectorSearchItem {
+  elector_id: string;
+  booth_id: string;
+  booth_code: string;
+  booth_name: string;
+  booth_short: string;
+  serial_number: number;
+  full_name: string;
+  relative_name: string | null;
+  house_no: string | null;
+  short_address: string;
+  epic_no: string | null;
+  age: number | null;
+  gender: string | null;
+  submitted_conflict: boolean;
+  submitted_visit_id: string | null;
+}
+
+export interface FamilyMemberInput {
+  elector_id: string;
+  is_primary: boolean;
+  family_connection: string | null;
+  colour_grade: ColourGrade;
+  personal_issue: string | null;
+  personal_issue_category: string | null;
+}
+
+export interface SharedBoothIssues {
+  categories: string[];
+  notes: string | null;
+}
+
+export interface FamilyFeedback {
+  comments: string | null;
+  suggestions: string | null;
+  follow_up_consent: boolean;
+  contact_phone: string | null;
+}
+
+export interface FamilyMemberOut extends FamilyMemberInput {
+  id: string;
+  booth_id: string;
+  booth_code: string;
+  booth_short: string;
+  serial_number: number;
+  full_name: string;
+  relative_name: string | null;
+  short_address: string;
+  submitted_conflict: boolean;
+}
+
+export interface FamilySurveyDetail {
+  visit_id: string;
+  assignment_id: string;
+  household_reference_id: string;
+  reference_code: string | null;
+  booth_id: string;
+  booth_code: string;
+  booth_name: string;
+  booth_short: string;
+  survey_version_id: string;
+  status: 'draft' | 'submitted';
+  version_lock: number;
+  consented_at: string;
+  last_saved_at: string;
+  submitted_at: string | null;
+  members: FamilyMemberOut[];
+  shared_booth_issues: SharedBoothIssues;
+  family_feedback: FamilyFeedback;
+}
+
+export interface FamilySurveySummary {
+  visit_id: string;
+  reference_code: string | null;
+  booth_id: string;
+  booth_code: string;
+  booth_short: string;
+  status: 'draft' | 'submitted';
+  primary_voter_name: string | null;
+  primary_serial_number: number | null;
+  member_count: number;
+  last_saved_at: string;
+  submitted_at: string | null;
+}

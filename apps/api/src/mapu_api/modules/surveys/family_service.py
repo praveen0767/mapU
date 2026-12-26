@@ -1,0 +1,832 @@
+from __future__ import annotations
+
+import json
+import secrets
+from datetime import UTC, date, datetime, time, timedelta
+from io import BytesIO
+from uuid import UUID
+from zoneinfo import ZoneInfo
+
+from openpyxl import Workbook
+from openpyxl.styles import Alignment, Font, PatternFill
+from openpyxl.utils import get_column_letter
+from sqlalchemy import String, and_, cast, delete, or_, select
+from sqlalchemy.orm import Session
+
+from mapu_api.core.errors import AppError
+from mapu_api.modules.assignments.formatting import (
+    format_short_booth_address,
+    format_short_elector_address,
+    format_voter_name,
+    voter_search_tokens,
+)
+from mapu_api.modules.assignments.models import (
+    Assignment,
+    BoothElector,
+    HouseholdReference,
+)
+from mapu_api.modules.audit.service import record_audit_event
+from mapu_api.modules.consent.models import ConsentDisposition, ConsentVersion
+from mapu_api.modules.organisation.models import Booth, User
+from mapu_api.modules.questionnaires.models import SurveyVersion
+from mapu_api.modules.reports.daily_export import safe_excel_cell
+from mapu_api.modules.surveys.family_schemas import (
+    ElectorSearchItemOut,
+    FamilyFeedbackIn,
+    FamilyMemberOut,
+    FamilyMembersSaveRequest,
+    FamilySurveyDetailOut,
+    FamilySurveyReportOut,
+    FamilySurveyReportRowOut,
+    FamilySurveySummaryOut,
+    SharedBoothIssuesIn,
+)
+from mapu_api.modules.surveys.models import Visit, VisitElector
+
+_IST = ZoneInfo("Asia/Kolkata")
+
+
+def _parse_json_model(raw: str | None, cls):
+    if not raw:
+        return cls()
+    try:
+        data = json.loads(raw)
+        if isinstance(data, dict):
+            return cls.model_validate(data)
+    except (ValueError, TypeError):
+        return cls()
+    return cls()
+
+
+def search_electors_for_family(
+    db: Session,
+    *,
+    authorized_booths: set[UUID],
+    q: str,
+    booth_id: UUID | None = None,
+    limit: int = 20,
+) -> list[ElectorSearchItemOut]:
+    query_text = (q or "").strip()
+    if not query_text or not authorized_booths:
+        return []
+    safe_limit = max(1, min(limit, 20))
+    if booth_id is not None:
+        if booth_id not in authorized_booths:
+            raise AppError(403, "FORBIDDEN", "Booth is outside your authorised geographic scope.")
+        target_booths = {booth_id}
+    else:
+        target_booths = authorized_booths
+
+    stmt = (
+        select(BoothElector, Booth)
+        .join(Booth, Booth.id == BoothElector.booth_id)
+        .where(BoothElector.booth_id.in_(target_booths))
+    )
+
+    tokens = voter_search_tokens(query_text)
+    if query_text.isdigit():
+        serial_num = int(query_text)
+        stmt = stmt.where(
+            or_(
+                BoothElector.serial_number == serial_num,
+                cast(BoothElector.serial_number, String).ilike(f"{query_text}%"),
+                BoothElector.full_name.ilike(f"%{query_text}%"),
+            )
+        )
+        stmt = stmt.order_by(
+            (BoothElector.serial_number != serial_num),
+            Booth.code,
+            BoothElector.serial_number,
+        )
+    elif tokens:
+        token_filters = []
+        for tok in tokens:
+            pattern = f"%{tok}%"
+            token_filters.append(
+                or_(
+                    BoothElector.full_name.ilike(pattern),
+                    BoothElector.relative_name.ilike(pattern),
+                    BoothElector.epic_no.ilike(pattern),
+                    cast(BoothElector.serial_number, String).ilike(pattern),
+                )
+            )
+        stmt = stmt.where(and_(*token_filters)).order_by(
+            Booth.code, BoothElector.serial_number
+        )
+    else:
+        return []
+
+    rows = db.execute(stmt.limit(safe_limit)).all()
+    if not rows:
+        return []
+
+    elector_ids = [be.id for be, _ in rows]
+    submitted_rows = db.execute(
+        select(VisitElector.elector_id, Visit.id)
+        .join(Visit, Visit.id == VisitElector.visit_id)
+        .where(
+            VisitElector.elector_id.in_(elector_ids),
+            Visit.status == "submitted",
+        )
+    ).all()
+    submitted_map: dict[UUID, UUID] = {eid: vid for eid, vid in submitted_rows}
+
+    out: list[ElectorSearchItemOut] = []
+    for be, booth in rows:
+        sub_vid = submitted_map.get(be.id)
+        out.append(
+            ElectorSearchItemOut(
+                elector_id=be.id,
+                booth_id=booth.id,
+                booth_code=booth.code,
+                booth_name=booth.display_name,
+                booth_short=format_short_booth_address(
+                    booth_code=booth.code, booth_name=booth.display_name
+                ),
+                serial_number=be.serial_number,
+                full_name=format_voter_name(be.full_name) or be.full_name,
+                relative_name=format_voter_name(be.relative_name) if be.relative_name else None,
+                house_no=be.house_no,
+                short_address=format_short_elector_address(
+                    house_no=be.house_no,
+                    section_name=be.section_name,
+                    full_address=be.address,
+                ),
+                epic_no=be.epic_no,
+                age=be.age,
+                gender=be.gender,
+                submitted_conflict=sub_vid is not None,
+                submitted_visit_id=sub_vid,
+            )
+        )
+    return out
+
+
+def _build_family_detail(db: Session, visit: Visit) -> FamilySurveyDetailOut:
+    assignment = db.get(Assignment, visit.assignment_id)
+    if assignment is None:
+        raise AppError(404, "ASSIGNMENT_NOT_FOUND", "Assignment not found.")
+    booth = db.get(Booth, assignment.booth_id)
+    if booth is None:
+        raise AppError(404, "BOOTH_NOT_FOUND", "Booth not found.")
+    ref = db.get(HouseholdReference, visit.household_reference_id)
+
+    ve_rows = list(
+        db.execute(
+            select(VisitElector, BoothElector, Booth)
+            .join(BoothElector, BoothElector.id == VisitElector.elector_id)
+            .join(Booth, Booth.id == BoothElector.booth_id)
+            .where(VisitElector.visit_id == visit.id)
+            .order_by(VisitElector.is_primary.desc(), BoothElector.serial_number.asc())
+        ).all()
+    )
+
+    elector_ids = [ve.elector_id for ve, _, _ in ve_rows]
+    conflict_ids: set[UUID] = set()
+    if elector_ids:
+        conflict_ids = set(
+            db.scalars(
+                select(VisitElector.elector_id)
+                .join(Visit, Visit.id == VisitElector.visit_id)
+                .where(
+                    VisitElector.elector_id.in_(elector_ids),
+                    VisitElector.visit_id != visit.id,
+                    Visit.status == "submitted",
+                )
+            )
+        )
+
+    members = [
+        FamilyMemberOut(
+            id=ve.id,
+            elector_id=be.id,
+            booth_id=member_booth.id,
+            booth_code=member_booth.code,
+            booth_short=format_short_booth_address(
+                booth_code=member_booth.code,
+                booth_name=member_booth.display_name,
+            ),
+            serial_number=be.serial_number,
+            full_name=format_voter_name(be.full_name) or be.full_name,
+            relative_name=format_voter_name(be.relative_name) if be.relative_name else None,
+            short_address=format_short_elector_address(
+                house_no=be.house_no,
+                section_name=be.section_name,
+                full_address=be.address,
+            ),
+            is_primary=ve.is_primary,
+            family_connection=ve.family_connection,
+            colour_grade=ve.colour_grade,  # type: ignore[arg-type]
+            personal_issue=ve.personal_issue,
+            personal_issue_category=ve.personal_issue_category,
+            submitted_conflict=be.id in conflict_ids,
+        )
+        for ve, be, member_booth in ve_rows
+    ]
+
+    return FamilySurveyDetailOut(
+        visit_id=visit.id,
+        assignment_id=visit.assignment_id,
+        household_reference_id=visit.household_reference_id,
+        reference_code=ref.reference_code if ref else None,
+        booth_id=booth.id,
+        booth_code=booth.code,
+        booth_name=booth.display_name,
+        booth_short=format_short_booth_address(
+            booth_code=booth.code, booth_name=booth.display_name
+        ),
+        survey_version_id=visit.survey_version_id,
+        status=visit.status,  # type: ignore[arg-type]
+        version_lock=visit.version_lock,
+        consented_at=visit.consented_at,
+        last_saved_at=visit.last_saved_at,
+        submitted_at=visit.submitted_at,
+        members=members,
+        shared_booth_issues=_parse_json_model(
+            visit.shared_booth_issues_json, SharedBoothIssuesIn
+        ),
+        family_feedback=_parse_json_model(visit.family_feedback_json, FamilyFeedbackIn),
+    )
+
+
+def get_family_survey_detail(
+    db: Session,
+    *,
+    visit_id: UUID,
+    field_worker_id: UUID,
+    authorized_booths: set[UUID],
+) -> FamilySurveyDetailOut:
+    visit = db.get(Visit, visit_id)
+    if visit is None or not visit.is_family_survey:
+        raise AppError(404, "FAMILY_SURVEY_NOT_FOUND", "Family survey not found.")
+    assignment = db.get(Assignment, visit.assignment_id)
+    if (
+        visit.field_worker_id != field_worker_id
+        or assignment is None
+        or assignment.booth_id not in authorized_booths
+    ):
+        raise AppError(404, "FAMILY_SURVEY_NOT_FOUND", "Family survey not found.")
+    return _build_family_detail(db, visit)
+
+
+def start_family_interview(
+    db: Session,
+    *,
+    field_worker_id: UUID,
+    authorized_booths: set[UUID],
+    primary_elector_id: UUID,
+    booth_id: UUID | None = None,
+    survey_version_id: UUID | None = None,
+    consent_granted: bool = True,
+    request_id: str | None = None,
+) -> FamilySurveyDetailOut:
+    elector = db.get(BoothElector, primary_elector_id)
+    if elector is None:
+        raise AppError(404, "ELECTOR_NOT_FOUND", "Primary voter not found.")
+    if elector.booth_id not in authorized_booths:
+        raise AppError(403, "FORBIDDEN", "Voter booth is outside your authorised geographic scope.")
+    if booth_id is not None and booth_id != elector.booth_id:
+        raise AppError(
+            400,
+            "BOOTH_MISMATCH",
+            "Provided booth_id does not match the selected primary voter's booth.",
+        )
+
+    submitted_existing = db.scalar(
+        select(VisitElector.id)
+        .join(Visit, Visit.id == VisitElector.visit_id)
+        .where(
+            VisitElector.elector_id == primary_elector_id,
+            Visit.status == "submitted",
+        )
+    )
+    if submitted_existing is not None:
+        raise AppError(
+            409,
+            "ELECTOR_ALREADY_SUBMITTED",
+            "This voter has already been included in a submitted survey.",
+        )
+
+    # Resume existing draft family interview for this surveyor & primary voter if present.
+    existing_draft = db.scalar(
+        select(Visit)
+        .join(VisitElector, VisitElector.visit_id == Visit.id)
+        .where(
+            Visit.field_worker_id == field_worker_id,
+            Visit.is_family_survey.is_(True),
+            Visit.status == "draft",
+            VisitElector.elector_id == primary_elector_id,
+            VisitElector.is_primary.is_(True),
+        )
+    )
+    if existing_draft is not None:
+        return _build_family_detail(db, existing_draft)
+
+    consent_version = db.scalar(
+        select(ConsentVersion)
+        .where(ConsentVersion.is_active.is_(True))
+        .order_by(ConsentVersion.approved_at.desc())
+    )
+    if consent_version is None:
+        raise AppError(409, "NO_ACTIVE_CONSENT", "No active consent notice is configured.")
+
+    if survey_version_id is not None:
+        sv = db.get(SurveyVersion, survey_version_id)
+        if sv is None or sv.status != "published":
+            raise AppError(409, "SURVEY_NOT_PUBLISHED", "Requested survey version is not published.")
+    else:
+        sv = db.scalar(
+            select(SurveyVersion)
+            .where(SurveyVersion.status == "published")
+            .order_by(SurveyVersion.published_at.desc())
+        )
+        if sv is None:
+            raise AppError(409, "NO_PUBLISHED_SURVEY", "No published survey version is active.")
+
+    now = datetime.now(UTC)
+    ref_code = f"FAM-{secrets.token_hex(4).upper()}"
+    ref = HouseholdReference(
+        booth_id=elector.booth_id,
+        reference_code=ref_code,
+        status="in_progress" if consent_granted else "declined",
+        is_synthetic=elector.is_synthetic,
+        created_by=field_worker_id,
+    )
+    db.add(ref)
+    db.flush()
+
+    assignment = Assignment(
+        household_reference_id=ref.id,
+        booth_id=elector.booth_id,
+        elector_id=elector.id,
+        field_worker_id=field_worker_id,
+        assigned_by=field_worker_id,
+        status="in_progress" if consent_granted else "declined",
+        valid_from=now,
+    )
+    db.add(assignment)
+    db.flush()
+
+    disposition = ConsentDisposition(
+        assignment_id=assignment.id,
+        household_reference_id=ref.id,
+        consent_version_id=consent_version.id,
+        field_worker_id=field_worker_id,
+        outcome="granted" if consent_granted else "declined",
+        recorded_at=now,
+    )
+    db.add(disposition)
+
+    if not consent_granted:
+        record_audit_event(
+            db,
+            actor_user_id=field_worker_id,
+            action="family_interview.consent_declined",
+            target_type="assignment",
+            target_id=assignment.id,
+            outcome="success",
+            request_id=request_id,
+        )
+        db.commit()
+        raise AppError(409, "CONSENT_DECLINED", "Consent declined; family interview not started.")
+
+    visit = Visit(
+        household_reference_id=ref.id,
+        assignment_id=assignment.id,
+        field_worker_id=field_worker_id,
+        survey_version_id=sv.id,
+        consent_version_id=consent_version.id,
+        visit_number=1,
+        status="draft",
+        version_lock=1,
+        consented_at=now,
+        started_at=now,
+        last_saved_at=now,
+        is_family_survey=True,
+    )
+    db.add(visit)
+    db.flush()
+
+    primary_member = VisitElector(
+        visit_id=visit.id,
+        elector_id=elector.id,
+        is_primary=True,
+        family_connection="Self",
+        colour_grade="not_recorded",
+    )
+    db.add(primary_member)
+    record_audit_event(
+        db,
+        actor_user_id=field_worker_id,
+        action="family_interview.started",
+        target_type="visit",
+        target_id=visit.id,
+        outcome="success",
+        request_id=request_id,
+    )
+    db.commit()
+    db.refresh(visit)
+    return _build_family_detail(db, visit)
+
+
+def save_family_members_and_survey(
+    db: Session,
+    *,
+    visit_id: UUID,
+    field_worker_id: UUID,
+    authorized_booths: set[UUID],
+    payload: FamilyMembersSaveRequest,
+    idempotency_key: str | None = None,
+    request_id: str | None = None,
+) -> FamilySurveyDetailOut:
+    if payload.submit and idempotency_key:
+        prior = db.scalar(
+            select(Visit).where(
+                Visit.field_worker_id == field_worker_id,
+                Visit.idempotency_key == idempotency_key,
+            )
+        )
+        if prior is not None and prior.id == visit_id and prior.status == "submitted":
+            return _build_family_detail(db, prior)
+
+    visit = db.get(Visit, visit_id)
+    if visit is None:
+        raise AppError(404, "VISIT_NOT_FOUND", "Visit not found.")
+    assignment = db.get(Assignment, visit.assignment_id)
+    if (
+        visit.field_worker_id != field_worker_id
+        or assignment is None
+        or assignment.booth_id not in authorized_booths
+    ):
+        raise AppError(404, "VISIT_NOT_FOUND", "Visit not found.")
+    if visit.status == "submitted":
+        raise AppError(409, "VISIT_ALREADY_SUBMITTED", "Family survey has already been submitted.")
+    if visit.version_lock != payload.version_lock:
+        raise AppError(
+            409,
+            "VERSION_CONFLICT",
+            "Draft was modified elsewhere. Refresh before saving.",
+        )
+
+    seen_ids: set[UUID] = set()
+    primary_count = 0
+    for m in payload.members:
+        if m.elector_id in seen_ids:
+            raise AppError(
+                422,
+                "DUPLICATE_FAMILY_MEMBER",
+                "Duplicate voter selected in the same family survey.",
+            )
+        seen_ids.add(m.elector_id)
+        if m.is_primary:
+            primary_count += 1
+    if primary_count > 1:
+        raise AppError(422, "MULTIPLE_PRIMARY_VOTERS", "Only one primary voter may be selected.")
+
+    electors = {
+        e.id: e
+        for e in db.scalars(select(BoothElector).where(BoothElector.id.in_(seen_ids)))
+    }
+    if len(electors) != len(seen_ids):
+        raise AppError(404, "ELECTOR_NOT_FOUND", "One or more selected voters were not found.")
+
+    for elector in electors.values():
+        if elector.booth_id not in authorized_booths:
+            raise AppError(
+                403,
+                "FORBIDDEN",
+                f"Voter {elector.full_name} belongs to an unauthorised booth.",
+            )
+
+    submitted_conflicts = list(
+        db.scalars(
+            select(VisitElector.elector_id)
+            .join(Visit, Visit.id == VisitElector.visit_id)
+            .where(
+                VisitElector.elector_id.in_(seen_ids),
+                VisitElector.visit_id != visit.id,
+                Visit.status == "submitted",
+            )
+        )
+    )
+    if submitted_conflicts:
+        raise AppError(
+            409,
+            "ELECTOR_ALREADY_SUBMITTED",
+            "One or more selected voters are already recorded in a submitted survey.",
+        )
+
+    now = datetime.now(UTC)
+    visit.is_family_survey = True
+    visit.shared_booth_issues_json = payload.shared_booth_issues.model_dump_json()
+    visit.family_feedback_json = payload.family_feedback.model_dump_json()
+    visit.last_saved_at = now
+    visit.version_lock += 1
+
+    db.execute(delete(VisitElector).where(VisitElector.visit_id == visit.id))
+    db.flush()
+
+    for idx, m in enumerate(payload.members):
+        is_primary = m.is_primary if primary_count == 1 else (idx == 0)
+        db.add(
+            VisitElector(
+                visit_id=visit.id,
+                elector_id=m.elector_id,
+                is_primary=is_primary,
+                family_connection=(m.family_connection or ("Self" if is_primary else None)),
+                colour_grade=m.colour_grade,
+                personal_issue=(m.personal_issue.strip() if m.personal_issue else None),
+                personal_issue_category=(
+                    m.personal_issue_category.strip() if m.personal_issue_category else None
+                ),
+            )
+        )
+
+    if payload.submit:
+        consent = db.scalar(
+            select(ConsentDisposition).where(ConsentDisposition.assignment_id == assignment.id)
+        )
+        if consent is None or consent.outcome != "granted":
+            raise AppError(409, "CONSENT_REQUIRED", "Granted consent is required to submit.")
+        visit.status = "submitted"
+        visit.submitted_at = now
+        if idempotency_key:
+            visit.idempotency_key = idempotency_key
+        assignment.status = "completed"
+        ref = db.get(HouseholdReference, visit.household_reference_id)
+        if ref is not None:
+            ref.status = "completed"
+        record_audit_event(
+            db,
+            actor_user_id=field_worker_id,
+            action="family_interview.submitted",
+            target_type="visit",
+            target_id=visit.id,
+            outcome="success",
+            request_id=request_id,
+        )
+    else:
+        record_audit_event(
+            db,
+            actor_user_id=field_worker_id,
+            action="family_interview.draft_saved",
+            target_type="visit",
+            target_id=visit.id,
+            outcome="success",
+            request_id=request_id,
+        )
+
+    db.commit()
+    db.refresh(visit)
+    return _build_family_detail(db, visit)
+
+
+def list_my_family_surveys(
+    db: Session,
+    *,
+    field_worker_id: UUID,
+    authorized_booths: set[UUID],
+    status_filter: str | None = None,
+    limit: int = 50,
+) -> list[FamilySurveySummaryOut]:
+    if not authorized_booths:
+        return []
+    stmt = (
+        select(Visit, Assignment, Booth, HouseholdReference)
+        .join(Assignment, Assignment.id == Visit.assignment_id)
+        .join(Booth, Booth.id == Assignment.booth_id)
+        .join(HouseholdReference, HouseholdReference.id == Visit.household_reference_id)
+        .where(
+            Visit.field_worker_id == field_worker_id,
+            Visit.is_family_survey.is_(True),
+            Assignment.booth_id.in_(authorized_booths),
+        )
+        .order_by(Visit.last_saved_at.desc())
+        .limit(max(1, min(limit, 100)))
+    )
+    if status_filter in ("draft", "submitted"):
+        stmt = stmt.where(Visit.status == status_filter)
+    rows = db.execute(stmt).all()
+    if not rows:
+        return []
+
+    visit_ids = [v.id for v, _, _, _ in rows]
+    members_rows = db.execute(
+        select(VisitElector, BoothElector)
+        .join(BoothElector, BoothElector.id == VisitElector.elector_id)
+        .where(VisitElector.visit_id.in_(visit_ids))
+    ).all()
+    counts: dict[UUID, int] = {}
+    primaries: dict[UUID, tuple[str, int]] = {}
+    for ve, be in members_rows:
+        counts[ve.visit_id] = counts.get(ve.visit_id, 0) + 1
+        if ve.is_primary or ve.visit_id not in primaries:
+            primaries[ve.visit_id] = (
+                format_voter_name(be.full_name) or be.full_name,
+                be.serial_number,
+            )
+
+    out: list[FamilySurveySummaryOut] = []
+    for visit, assignment, booth, ref in rows:
+        pname, pserial = primaries.get(visit.id, (None, None))
+        out.append(
+            FamilySurveySummaryOut(
+                visit_id=visit.id,
+                reference_code=ref.reference_code,
+                booth_id=booth.id,
+                booth_code=booth.code,
+                booth_short=format_short_booth_address(
+                    booth_code=booth.code, booth_name=booth.display_name
+                ),
+                status=visit.status,  # type: ignore[arg-type]
+                primary_voter_name=pname,
+                primary_serial_number=pserial,
+                member_count=counts.get(visit.id, 0),
+                last_saved_at=visit.last_saved_at,
+                submitted_at=visit.submitted_at,
+            )
+        )
+    return out
+
+
+def _format_shared_issues_text(raw: str | None) -> str:
+    parsed = _parse_json_model(raw, SharedBoothIssuesIn)
+    parts: list[str] = []
+    if parsed.categories:
+        parts.append(", ".join(parsed.categories))
+    if parsed.notes and parsed.notes.strip():
+        parts.append(parsed.notes.strip())
+    return " | ".join(parts)
+
+
+def _format_feedback_text(raw: str | None) -> str:
+    parsed = _parse_json_model(raw, FamilyFeedbackIn)
+    parts: list[str] = []
+    if parsed.comments and parsed.comments.strip():
+        parts.append(parsed.comments.strip())
+    if parsed.suggestions and parsed.suggestions.strip():
+        parts.append(f"Suggestions: {parsed.suggestions.strip()}")
+    if parsed.follow_up_consent:
+        phone = f" ({parsed.contact_phone.strip()})" if parsed.contact_phone else ""
+        parts.append(f"Follow-up consent: Yes{phone}")
+    return " | ".join(parts)
+
+
+def query_family_survey_report(
+    db: Session,
+    *,
+    authorized_booth_ids: set[UUID],
+    booth_id: UUID | None = None,
+    booth_codes: list[str] | None = None,
+    colour_grade: str | None = None,
+    survey_date: date | None = None,
+    field_worker_id: UUID | None = None,
+    status: str | None = None,
+) -> FamilySurveyReportOut:
+    if not authorized_booth_ids:
+        return FamilySurveyReportOut(total_rows=0, total_families=0, rows=[])
+
+    target_booths = authorized_booth_ids
+    if booth_id is not None:
+        if booth_id not in authorized_booth_ids:
+            raise AppError(403, "FORBIDDEN", "Booth is outside your authorised scope.")
+        target_booths = {booth_id}
+
+    stmt = (
+        select(VisitElector, Visit, Assignment, Booth, BoothElector, User, ConsentDisposition)
+        .join(Visit, Visit.id == VisitElector.visit_id)
+        .join(Assignment, Assignment.id == Visit.assignment_id)
+        .join(Booth, Booth.id == Assignment.booth_id)
+        .join(BoothElector, BoothElector.id == VisitElector.elector_id)
+        .join(User, User.id == Visit.field_worker_id)
+        .outerjoin(ConsentDisposition, ConsentDisposition.assignment_id == Assignment.id)
+        .where(
+            Visit.is_family_survey.is_(True),
+            Assignment.booth_id.in_(target_booths),
+        )
+        .order_by(Booth.code.asc(), Visit.last_saved_at.desc(), VisitElector.is_primary.desc(), BoothElector.serial_number.asc())
+    )
+
+    if booth_codes:
+        stmt = stmt.where(Booth.code.in_(booth_codes))
+    if colour_grade:
+        stmt = stmt.where(VisitElector.colour_grade == colour_grade)
+    if field_worker_id:
+        stmt = stmt.where(Visit.field_worker_id == field_worker_id)
+    if status in ("draft", "submitted"):
+        stmt = stmt.where(Visit.status == status)
+    if survey_date is not None:
+        start_ist = datetime.combine(survey_date, time.min, tzinfo=_IST)
+        end_ist = start_ist + timedelta(days=1)
+        stmt = stmt.where(
+            Visit.last_saved_at >= start_ist.astimezone(UTC),
+            Visit.last_saved_at < end_ist.astimezone(UTC),
+        )
+
+    raw_rows = db.execute(stmt).all()
+    if not raw_rows:
+        return FamilySurveyReportOut(total_rows=0, total_families=0, rows=[])
+
+    # Identify primary voter per visit
+    visit_ids = {v.id for _, v, _, _, _, _, _ in raw_rows}
+    primary_map: dict[UUID, str] = {}
+    for ve, be in db.execute(
+        select(VisitElector, BoothElector)
+        .join(BoothElector, BoothElector.id == VisitElector.elector_id)
+        .where(VisitElector.visit_id.in_(visit_ids), VisitElector.is_primary.is_(True))
+    ).all():
+        primary_map[ve.visit_id] = format_voter_name(be.full_name) or be.full_name
+
+    report_rows: list[FamilySurveyReportRowOut] = []
+    for ve, visit, assignment, booth, be, user, consent in raw_rows:
+        ts = (visit.submitted_at or visit.last_saved_at).astimezone(_IST)
+        report_rows.append(
+            FamilySurveyReportRowOut(
+                visit_id=visit.id,
+                booth_id=booth.id,
+                booth_code=booth.code,
+                booth_short=format_short_booth_address(
+                    booth_code=booth.code, booth_name=booth.display_name
+                ),
+                surveyor_id=user.id,
+                surveyor_name=user.display_name,
+                survey_date_ist=ts.date(),
+                submission_status=visit.status,  # type: ignore[arg-type]
+                primary_voter_name=primary_map.get(
+                    visit.id, format_voter_name(be.full_name) or be.full_name
+                ),
+                voter_name=format_voter_name(be.full_name) or be.full_name,
+                serial_number=be.serial_number,
+                family_connection=ve.family_connection,
+                colour_grade=ve.colour_grade,  # type: ignore[arg-type]
+                personal_issue=ve.personal_issue,
+                shared_booth_issues=_format_shared_issues_text(visit.shared_booth_issues_json) or None,
+                family_feedback=_format_feedback_text(visit.family_feedback_json) or None,
+                consent_status=consent.outcome if consent else "granted",
+            )
+        )
+
+    return FamilySurveyReportOut(
+        total_rows=len(report_rows),
+        total_families=len(visit_ids),
+        rows=report_rows,
+    )
+
+
+def build_family_surveys_excel(report: FamilySurveyReportOut) -> bytes:
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Family Surveys"
+
+    headers = [
+        "Survey ID / Visit ID",
+        "Booth Number / Code",
+        "Surveyor Name",
+        "Survey Date (IST)",
+        "Submission Status",
+        "Primary Voter Name",
+        "Voter Name",
+        "Electoral Serial Number",
+        "Family Connection",
+        "Colour Grade",
+        "Personal Issue",
+        "Shared Booth Issues",
+        "Family Feedback",
+        "Consent Status",
+    ]
+    ws.append(headers)
+    header_fill = PatternFill(start_color="0F2744", end_color="0F2744", fill_type="solid")
+    header_font = Font(color="FFFFFF", bold=True, size=11)
+    for col_idx in range(1, len(headers) + 1):
+        cell = ws.cell(row=1, column=col_idx)
+        cell.fill = header_fill
+        cell.font = header_font
+        cell.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
+
+    for row in report.rows:
+        ws.append(
+            [
+                safe_excel_cell(str(row.visit_id)),
+                safe_excel_cell(row.booth_code),
+                safe_excel_cell(row.surveyor_name),
+                safe_excel_cell(row.survey_date_ist.isoformat()),
+                safe_excel_cell(row.submission_status),
+                safe_excel_cell(row.primary_voter_name),
+                safe_excel_cell(row.voter_name),
+                row.serial_number,
+                safe_excel_cell(row.family_connection or ""),
+                safe_excel_cell(row.colour_grade),
+                safe_excel_cell(row.personal_issue or ""),
+                safe_excel_cell(row.shared_booth_issues or ""),
+                safe_excel_cell(row.family_feedback or ""),
+                safe_excel_cell(row.consent_status),
+            ]
+        )
+
+    for col_idx, col_cells in enumerate(ws.columns, start=1):
+        max_len = max((len(str(c.value or "")) for c in col_cells), default=12)
+        ws.column_dimensions[get_column_letter(col_idx)].width = min(max(max_len + 3, 14), 48)
+
+    buf = BytesIO()
+    wb.save(buf)
+    return buf.getvalue()

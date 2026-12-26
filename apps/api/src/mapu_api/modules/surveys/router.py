@@ -9,6 +9,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from mapu_api.core.config import settings
 from mapu_api.core.database import get_db
 from mapu_api.core.errors import AppError, get_request_id
 from mapu_api.modules.access_control.dependencies import (
@@ -33,6 +34,16 @@ from mapu_api.modules.surveys.evidence import (
     read_evidence_photo_bytes,
     save_visit_evidence_photo,
     verify_photo_token,
+)
+from mapu_api.modules.surveys.family_schemas import (
+    FamilyMembersSaveRequest,
+    FamilySurveyDetailOut,
+    FamilySurveySummaryOut,
+)
+from mapu_api.modules.surveys.family_service import (
+    get_family_survey_detail,
+    list_my_family_surveys,
+    save_family_members_and_survey,
 )
 from mapu_api.modules.surveys.models import VisitEvidencePhoto
 from mapu_api.modules.surveys.schemas import (
@@ -104,6 +115,59 @@ def get_visit(
     ):
         raise AppError(404, "VISIT_NOT_FOUND", "Visit not found.")
     return _to_visit_detail(db, visit, include_answers=(visit.status == "draft"))
+
+
+@router.get("/me/family-surveys", response_model=list[FamilySurveySummaryOut])
+def get_my_family_surveys(
+    status: str | None = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=100),
+    auth: AuthContext = Depends(require_permission(PERM_VISITS_WRITE_OWN)),
+    db: Session = Depends(get_db),
+) -> list[FamilySurveySummaryOut]:
+    authorized_booths = get_authorized_booth_ids(db, auth)
+    return list_my_family_surveys(
+        db,
+        field_worker_id=auth.user.id,
+        authorized_booths=authorized_booths,
+        status_filter=status,
+        limit=limit,
+    )
+
+
+@router.get("/visits/{visit_id}/family-members", response_model=FamilySurveyDetailOut)
+def get_visit_family_members(
+    visit_id: UUID,
+    auth: AuthContext = Depends(require_permission(PERM_VISITS_WRITE_OWN)),
+    db: Session = Depends(get_db),
+) -> FamilySurveyDetailOut:
+    authorized_booths = get_authorized_booth_ids(db, auth)
+    return get_family_survey_detail(
+        db,
+        visit_id=visit_id,
+        field_worker_id=auth.user.id,
+        authorized_booths=authorized_booths,
+    )
+
+
+@router.put("/visits/{visit_id}/family-members", response_model=FamilySurveyDetailOut)
+def save_visit_family_members(
+    visit_id: UUID,
+    payload: FamilyMembersSaveRequest,
+    request: Request,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    auth: AuthContext = Depends(require_permission(PERM_VISITS_WRITE_OWN)),
+    db: Session = Depends(get_db),
+) -> FamilySurveyDetailOut:
+    authorized_booths = get_authorized_booth_ids(db, auth)
+    return save_family_members_and_survey(
+        db,
+        visit_id=visit_id,
+        field_worker_id=auth.user.id,
+        authorized_booths=authorized_booths,
+        payload=payload,
+        idempotency_key=idempotency_key,
+        request_id=get_request_id(request),
+    )
 
 
 @router.put("/visits/{visit_id}/draft", response_model=VisitDetailOut)
@@ -196,6 +260,8 @@ async def upload_visit_evidence(
     auth: AuthContext = Depends(require_permission(PERM_VISITS_WRITE_OWN)),
     db: Session = Depends(get_db),
 ) -> VisitEvidencePhotoOut:
+    if not settings.evidence_uploads_enabled:
+        raise AppError(503, "EVIDENCE_UPLOADS_DISABLED", "Photo evidence uploads are disabled.")
     authorized_booths = get_authorized_booth_ids(db, auth)
     return await save_visit_evidence_photo(
         db,
