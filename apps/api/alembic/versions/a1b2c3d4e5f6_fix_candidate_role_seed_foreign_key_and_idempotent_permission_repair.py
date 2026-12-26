@@ -2,12 +2,13 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 
 import sqlalchemy as sa
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from alembic import op
 from mapu_api.modules.access_control.policy import PERMISSION_DESCRIPTIONS, ROLE_PERMISSIONS
 
 revision: str = "a1b2c3d4e5f6"
-down_revision: str | Sequence[str] | None = "3c1dee9124a3"
+down_revision: str | Sequence[str] | None = "f2a3b4c5d6e7"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
@@ -30,7 +31,9 @@ def upgrade() -> None:
 
     # 1. Ensure the CANDIDATE role exists before any FK references it.
     conn.execute(
-        sa.text("INSERT INTO roles (code, description) VALUES (:code, :desc) ON CONFLICT (code) DO NOTHING"),
+        sa.text(
+            "INSERT INTO roles (code, description) VALUES (:code, :desc) ON CONFLICT (code) DO NOTHING"
+        ),
         {"code": CANDIDATE_CODE, "desc": CANDIDATE_DESCRIPTION},
     )
 
@@ -40,7 +43,9 @@ def upgrade() -> None:
     for code, desc in PERMISSION_DESCRIPTIONS.items():
         if code in permission_codes:
             conn.execute(
-                sa.text("INSERT INTO permissions (code, description) VALUES (:code, :desc) ON CONFLICT (code) DO NOTHING"),
+                sa.text(
+                    "INSERT INTO permissions (code, description) VALUES (:code, :desc) ON CONFLICT (code) DO NOTHING"
+                ),
                 {"code": code, "desc": desc},
             )
 
@@ -57,38 +62,23 @@ def upgrade() -> None:
         sa.column("permission_code", sa.String),
         sa.column("granted_at", sa.DateTime(timezone=True)),
     )
-    conn.execute(rp_table.insert().on_conflict_do_nothing(index_elements=["role_code", "permission_code"]), rp_rows)
+    conn.execute(
+        pg_insert(rp_table).on_conflict_do_nothing(index_elements=["role_code", "permission_code"]),
+        rp_rows,
+    )
 
 
 def downgrade() -> None:
     conn = op.get_bind()
-    permission_codes, _role_codes = _seen_role_permission_codes()
 
-    # Remove role-permission grants introduced for CANDIDATE first so the FK
-    # cleanup below cannot hit a live FK reference.
+    candidate_is_referenced = conn.scalar(
+        sa.text("SELECT EXISTS (SELECT 1 FROM user_roles WHERE role_code = 'CANDIDATE')")
+    )
+    if candidate_is_referenced:
+        # Preserve the role and its grants while any user-role assignment uses it.
+        return
+
+    # Remove only CANDIDATE rows introduced by this repair. Never delete shared
+    # permissions or grants that belong to other roles or earlier migrations.
     conn.execute(sa.text("DELETE FROM role_permissions WHERE role_code = 'CANDIDATE'"))
-
-    # Remove any remaining role-permission rows for the permission codes seeded
-    # by this repair. Keep it idempotent against other migrations that may have
-    # added the same permission codes later.
-    conn.execute(
-        sa.text("DELETE FROM role_permissions WHERE permission_code = ANY(:codes)"),
-        {"codes": sorted(permission_codes)},
-    )
-
-    # Remove only the permission rows seeded by this repair migration.
-    # Do not remove any permissions that were already present before this repair
-    # or that may have been added by later migrations.
-    conn.execute(
-        sa.text("DELETE FROM permissions WHERE code = ANY(:codes)"),
-        {"codes": sorted(permission_codes)},
-    )
-
-    # Remove the seeded CANDIDATE role only if it has no user-role references,
-    # so the downgrade cannot delete a role that has acquired assigned users.
-    conn.execute(
-        sa.text(
-            "DELETE FROM roles WHERE code = 'CANDIDATE' "
-            "AND NOT EXISTS (SELECT 1 FROM user_roles WHERE role_code = 'CANDIDATE')"
-        )
-    )
+    conn.execute(sa.text("DELETE FROM roles WHERE code = 'CANDIDATE'"))
