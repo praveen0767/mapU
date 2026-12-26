@@ -431,6 +431,9 @@ def test_report_export_end_to_end_security_suppression_audit_and_determinism(
     assert ds.json()["configured"] is False
     assert ds.json()["status"] == "pending_configuration"
 
+    # Re-authenticate the researcher because the previous requests used the admin session.
+    csrf = _login(api_client, researcher.email)
+
     # Invalid reporting period rejected
     bad_period = api_client.post(
         "/api/v1/reports/export.xlsx",

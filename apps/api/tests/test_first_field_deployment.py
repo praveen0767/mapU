@@ -1,4 +1,5 @@
-from datetime import date
+from datetime import UTC, date, datetime
+from uuid import uuid4
 
 from fastapi.testclient import TestClient
 from sqlalchemy import select
@@ -12,11 +13,13 @@ from mapu_api.modules.assignments.provision_field_team import (
 )
 from mapu_api.modules.consent.models import ConsentVersion
 from mapu_api.modules.organisation.models import (
+    Booth,
     Constituency,
     User,
     UserGeographicScope,
     UserRole,
 )
+from mapu_api.modules.questionnaires.models import Question, SurveyVersion
 
 
 def _login(client: TestClient, identifier: str, password: str) -> dict:
@@ -31,7 +34,37 @@ def test_first_field_deployment_username_login_provisioning_and_e2e(
     client = api_client
     db = db_session
     mandrem = db.scalar(select(Constituency).where(Constituency.code == "AC-01-MANDREM"))
-    assert mandrem is not None
+    if mandrem is None:
+        mandrem = Constituency(code="AC-01-MANDREM", name="Mandrem", status="active")
+        db.add(mandrem)
+        db.flush()
+    for booth_code in ("AC01-037", "AC01-038"):
+        booth = db.scalar(
+            select(Booth).where(
+                Booth.code == booth_code,
+                Booth.constituency_id == mandrem.id,
+            )
+        )
+        if booth is None:
+            db.add(
+                Booth(
+                    constituency_id=mandrem.id,
+                    code=booth_code,
+                    display_name=f"Synthetic Field Booth {booth_code}",
+                    status="active",
+                )
+            )
+            db.flush()
+    if db.scalar(select(ConsentVersion).where(ConsentVersion.is_active.is_(True))) is None:
+        db.add(
+            ConsentVersion(
+                version=f"v1.0-field-{uuid4().hex[:6]}",
+                title="Voluntary Consent",
+                notice_text="Participation is voluntary.",
+                is_active=True,
+            )
+        )
+        db.flush()
 
     # Create isolated admin & candidate for this rollbackable test
     admin = User(
@@ -55,6 +88,30 @@ def test_first_field_deployment_username_login_provisioning_and_e2e(
             UserGeographicScope(user_id=admin.id, constituency_id=mandrem.id),
             UserGeographicScope(user_id=cand.id, constituency_id=mandrem.id),
         ]
+    )
+    db.flush()
+
+    field_survey = SurveyVersion(
+        code=f"FIELD-{uuid4().hex[:6].upper()}",
+        version_number=1,
+        title="Synthetic Field Deployment Survey",
+        status="published",
+        created_by=admin.id,
+        published_at=datetime.now(UTC),
+    )
+    db.add(field_survey)
+    db.flush()
+    db.add(
+        Question(
+            survey_version_id=field_survey.id,
+            question_key="field_check",
+            prompt_text="Synthetic field check",
+            question_type="short_structured",
+            visit_stage="visit_1",
+            display_order=1,
+            is_required=True,
+            validation_rules={"max_length": 200},
+        )
     )
     db.flush()
 

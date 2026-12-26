@@ -260,6 +260,7 @@ class OperationsSubmissionDetailOut(BaseModel):
     booth_name: str
     booth_short: str = "N/A"
     elector_name: str | None = None
+    respondent_name: str | None = None
     short_address: str | None = None
     assignment_id: UUID
     assignment_status: str

@@ -3,9 +3,10 @@ from uuid import uuid4
 import pytest
 from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
-from mapu_api.core.config import settings
+from mapu_api.core.config import Settings, settings
 from mapu_api.core.preflight import validate_runtime_configuration
 from mapu_api.core.security import hash_password
 from mapu_api.modules.access_control.policy import ROLE_ADMIN, ROLE_AUDITOR, ROLE_FIELD_WORKER
@@ -120,6 +121,24 @@ def test_ops_metrics_requires_admin_or_auditor(api_client: TestClient, db_sessio
         == 200
     )
     assert api_client.get("/api/v1/ops/metrics").status_code == 200
+
+
+def test_report_export_concurrency_setting_defaults_and_validation(monkeypatch) -> None:
+    monkeypatch.delenv("MAPU_REPORT_EXPORT_MAX_CONCURRENT", raising=False)
+    assert Settings(_env_file=None).report_export_max_concurrent == 4
+    assert (
+        Settings(_env_file=None, report_export_max_concurrent=1).report_export_max_concurrent == 1
+    )
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, report_export_max_concurrent=0)
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, report_export_max_concurrent=-1)
+
+    monkeypatch.setenv("MAPU_REPORT_EXPORT_MAX_CONCURRENT", "1")
+    assert Settings(_env_file=None).report_export_max_concurrent == 1
+    monkeypatch.setenv("MAPU_REPORT_EXPORT_MAX_CONCURRENT", "0")
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)
 
 
 def test_preflight_validates_non_dev_configuration(monkeypatch) -> None:

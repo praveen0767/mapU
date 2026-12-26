@@ -314,12 +314,19 @@ def test_next_day_assignment_planner_and_revised_survey_with_photo(
     dl_res = api_client.get(up_res.json()["access_url"])
     assert dl_res.status_code == 200
 
-    # Fill all 8 questions
+    # Fill all 15 questions with synthetic values that satisfy validation limits.
     q_list = pub_sv.json()["questions"]
+    phone_question_keys = {
+        "node_influencer_1_phone",
+        "social_influencer_phone",
+        "node_influencer_2_phone",
+    }
     answers = []
     for q in q_list:
         if q["question_type"] == "single_choice":
             answers.append({"question_id": q["id"], "option_ids": [q["options"][0]["id"]]})
+        elif q["question_key"] in phone_question_keys:
+            answers.append({"question_id": q["id"], "text_value": "9822000001"})
         else:
             answers.append(
                 {
