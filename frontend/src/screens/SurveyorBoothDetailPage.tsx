@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import {
@@ -22,7 +22,6 @@ import { apiRequest, ApiError } from '../api/client';
 import { useLocale } from '../i18n';
 import { SurveyorMobileShell } from '../components/surveyor/SurveyorMobileShell';
 import type {
-  Assignment,
   BoothElectorList,
   BoothElectorRow,
   SurveyorBoothSummary,
@@ -50,19 +49,14 @@ export function SurveyorBoothDetailPage() {
   const [roster, setRoster] = useState<BoothElectorList | null>(null);
   const [loading, setLoading] = useState(true);
   const [rosterLoading, setRosterLoading] = useState(false);
-  const [startingElectorId, setStartingElectorId] = useState<string | null>(null);
+  const [startingElectorId] = useState<string | null>(null);
   const [togglingElectorId, setTogglingElectorId] = useState<string | null>(null);
-  const [showManualEntry, setShowManualEntry] = useState(false);
-  const [manualName, setManualName] = useState('');
-  const [manualLocality, setManualLocality] = useState('');
-  const [manualSubmitting, setManualSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const [searchInput, setSearchInput] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
   const [page, setPage] = useState(0);
-  const startLockRef = useRef(false);
 
   const loadBoothMeta = useCallback(async () => {
     if (!boothId) return;
@@ -101,48 +95,17 @@ export function SurveyorBoothDetailPage() {
   }, [loadBoothMeta]);
 
   useEffect(() => {
-    loadRoster();
-  }, [loadRoster]);
-
-  const handleElectorInterview = async (el: BoothElectorRow) => {
-    if (!boothId || startLockRef.current) return;
-
-    // If assignment already exists, route directly to the right stage
-    if (el.assignment_id) {
-      if (el.consent_status === 'pending') {
-        router.push(`/field/assignments/${el.assignment_id}/consent`);
-        return;
-      }
-      if (el.visit_1_status === 'not_started' || el.visit_1_status === 'draft') {
-        router.push(`/field/assignments/${el.assignment_id}/visit/1`);
-        return;
-      }
-      if (el.visit_1_status === 'submitted' && el.visit_2_status !== 'submitted') {
-        router.push(`/field/assignments/${el.assignment_id}/visit/2`);
-        return;
-      }
-      router.push('/field/submissions');
-      return;
+    if (searchQuery.trim() || statusFilter !== 'all') {
+      loadRoster();
+    } else {
+      setRoster(null);
+      setRosterLoading(false);
     }
+  }, [loadRoster, searchQuery, statusFilter]);
 
-    startLockRef.current = true;
-    setStartingElectorId(el.elector_id);
-    setError(null);
-    try {
-      const created = await apiRequest<Assignment>('/me/interviews', {
-        method: 'POST',
-        body: JSON.stringify({
-          booth_id: boothId,
-          elector_id: el.elector_id,
-          is_synthetic: el.is_synthetic,
-        }),
-      });
-      router.push(`/field/assignments/${created.id}/consent`);
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : t('mobileSurvey.networkError'));
-      setStartingElectorId(null);
-      startLockRef.current = false;
-    }
+  const handleElectorInterview = (el: BoothElectorRow) => {
+    if (!boothId) return;
+    router.push(`/field/family?electorId=${encodeURIComponent(el.elector_id)}`);
   };
 
   const handleToggleAvailability = async (el: BoothElectorRow) => {
@@ -177,22 +140,6 @@ export function SurveyorBoothDetailPage() {
 
   const totalPages = roster ? Math.max(1, Math.ceil(roster.total / PAGE_SIZE)) : 1;
   const completedElectors = roster?.completed_count ?? booth?.completed_workflows ?? 0;
-  const handleStartManualInterview = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!boothId || manualSubmitting || !manualName.trim()) return;
-    setManualSubmitting(true);
-    setError(null);
-    try {
-      const created = await apiRequest<Assignment>('/me/interviews', {
-        method: 'POST',
-        body: JSON.stringify({ booth_id: boothId, is_synthetic: false }),
-      });
-      router.push(`/field/assignments/${created.id}/consent`);
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : t('mobileSurvey.networkError'));
-      setManualSubmitting(false);
-    }
-  };
 
   const totalElectors = roster?.total_electors ?? booth?.total_electors ?? 0;
   const completionPct =
@@ -411,53 +358,31 @@ export function SurveyorBoothDetailPage() {
                     />
                   ))}
                 </div>
-              ) : !roster || roster.items.length === 0 ? (
+              ) : !roster ? (
                 <div className="bg-white rounded-xl border border-mapu-border p-5 space-y-3 text-center">
                   <div className="text-xs text-mapu-muted">
-                    No electors match the current search or filter.
+                    Search by voter name or electoral serial number to select a primary voter and
+                    start a Family Survey.
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setManualName(searchQuery.trim());
-                      setShowManualEntry(true);
-                    }}
-                    className="survey-touch-target w-full rounded-xl border border-mapu-navy bg-mapu-tint/60 px-4 py-2.5 text-xs font-bold text-mapu-navy"
+                  <Link
+                    href="/field/family"
+                    className="survey-touch-target inline-flex items-center justify-center gap-2 rounded-xl bg-mapu-navy px-4 py-2.5 text-xs font-bold text-white"
                   >
-                    Voter not found? Record manually.
-                  </button>
-                  {showManualEntry && (
-                    <form
-                      onSubmit={handleStartManualInterview}
-                      className="text-left space-y-2.5 pt-2 border-t border-mapu-border"
-                    >
-                      <div className="text-xs font-bold text-mapu-navy">
-                        Manual Unverified Respondent Entry
-                      </div>
-                      <input
-                        type="text"
-                        required
-                        value={manualName}
-                        onChange={(e) => setManualName(e.target.value)}
-                        placeholder="Respondent full name (exact spelling)"
-                        className="w-full min-h-[42px] rounded-xl border border-mapu-border px-3 text-sm"
-                      />
-                      <input
-                        type="text"
-                        value={manualLocality}
-                        onChange={(e) => setManualLocality(e.target.value)}
-                        placeholder="Locality / House No. (optional)"
-                        className="w-full min-h-[42px] rounded-xl border border-mapu-border px-3 text-sm"
-                      />
-                      <button
-                        type="submit"
-                        disabled={manualSubmitting || !manualName.trim()}
-                        className="survey-touch-target w-full rounded-xl bg-mapu-navy px-4 py-2.5 text-xs font-bold text-white disabled:opacity-50"
-                      >
-                        {manualSubmitting ? 'Starting…' : 'Start Interview (Unverified)'}
-                      </button>
-                    </form>
-                  )}
+                    Open Family Survey Search
+                  </Link>
+                </div>
+              ) : roster.items.length === 0 ? (
+                <div className="bg-white rounded-xl border border-mapu-border p-5 space-y-3 text-center">
+                  <div className="text-xs text-mapu-muted">
+                    No electors match the current search or filter. Every survey participant must be
+                    selected from the authorised voter roll.
+                  </div>
+                  <Link
+                    href="/field/family"
+                    className="survey-touch-target inline-flex items-center justify-center gap-2 rounded-xl bg-mapu-navy px-4 py-2.5 text-xs font-bold text-white"
+                  >
+                    Open Family Survey Search
+                  </Link>
                 </div>
               ) : (
                 <div className="space-y-2.5">
@@ -469,21 +394,7 @@ export function SurveyorBoothDetailPage() {
                       el.checkin_status === 'completed' || el.checkin_status === 'visit_2_completed';
                     const isNotAvail = el.checkin_status === 'not_available';
 
-                    let ctaLabel = 'Start Interview';
-                    if (el.assignment_id) {
-                      if (el.consent_status === 'pending') ctaLabel = 'Continue Consent';
-                      else if (el.visit_1_status === 'draft')
-                        ctaLabel = isSingleVisitActive ? 'Resume Draft' : 'Resume Visit 1 Draft';
-                      else if (el.visit_1_status === 'not_started')
-                        ctaLabel = isSingleVisitActive ? 'Start Survey' : 'Start Visit 1';
-                      else if (el.visit_2_status === 'draft') ctaLabel = 'Resume Visit 2 Draft';
-                      else if (
-                        !isSingleVisitActive &&
-                        el.visit_1_status === 'submitted' &&
-                        el.visit_2_status === 'not_started'
-                      )
-                        ctaLabel = 'Start Visit 2';
-                    }
+                    const ctaLabel = isDone ? 'Open in Family Survey' : 'Start Family Survey';
 
                     return (
                       <div

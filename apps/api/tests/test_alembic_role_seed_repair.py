@@ -16,6 +16,7 @@ from mapu_api.modules.access_control.policy import PERMISSION_DESCRIPTIONS, ROLE
 API_DIR = Path(__file__).resolve().parents[1]
 HEAD_REVISION = "f2a3b4c5d6e7"
 REPAIR_REVISION = "a1b2c3d4e5f6"
+HEAD_REVISION = "d6e7f8a9b0c1"
 CANONICAL_ROLES = tuple(sorted(ROLE_PERMISSIONS))
 
 
@@ -82,7 +83,7 @@ def test_clean_alembic_upgrade_from_base_to_head(isolated_postgres_db_url: str) 
     conn = _connect(isolated_postgres_db_url)
     try:
         versions = conn.execute(text("SELECT version_num FROM alembic_version")).scalars().all()
-        assert versions == [REPAIR_REVISION]
+        assert versions == [HEAD_REVISION]
         assert conn.execute(text("SELECT 1")).scalar_one() == 1
     finally:
         conn.close()
@@ -163,7 +164,7 @@ def test_upgrade_from_existing_revision_to_head(
     try:
         assert (
             conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
-            == REPAIR_REVISION
+            == HEAD_REVISION
         )
         role_codes = conn.execute(text("SELECT code FROM roles ORDER BY code")).scalars().all()
         assert list(CANONICAL_ROLES) == role_codes
@@ -251,7 +252,7 @@ def test_downgrade_is_non_destructive(isolated_postgres_db_url: str) -> None:
     finally:
         conn.close()
 
-    _downgrade(isolated_postgres_db_url, HEAD_REVISION)
+    _downgrade(isolated_postgres_db_url, "f2a3b4c5d6e7")
 
     conn = _connect(isolated_postgres_db_url)
     try:
@@ -302,7 +303,7 @@ def test_downgrade_preserves_referenced_candidate_role(isolated_postgres_db_url:
         conn.close()
 
     _upgrade(isolated_postgres_db_url, "head")
-    _downgrade(isolated_postgres_db_url, HEAD_REVISION)
+    _downgrade(isolated_postgres_db_url, "f2a3b4c5d6e7")
 
     conn = _connect(isolated_postgres_db_url)
     try:
@@ -323,13 +324,13 @@ def test_downgrade_preserves_referenced_candidate_role(isolated_postgres_db_url:
 def test_single_alembic_head_and_drift_check(isolated_postgres_db_url: str) -> None:
     cfg = _alembic_cfg(isolated_postgres_db_url)
     script = ScriptDirectory.from_config(cfg)
-    assert script.get_heads() == [REPAIR_REVISION]
+    assert script.get_heads() == [HEAD_REVISION]
 
     _upgrade(isolated_postgres_db_url, "head")
     conn = _connect(isolated_postgres_db_url)
     try:
         applied = conn.execute(text("SELECT version_num FROM alembic_version")).scalars().all()
-        assert applied == [REPAIR_REVISION]
+        assert applied == [HEAD_REVISION]
         assert PERMISSION_DESCRIPTIONS
     finally:
         conn.close()

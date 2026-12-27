@@ -11,7 +11,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 from sqlalchemy import String, and_, cast, delete, or_, select
-from sqlalchemy.orm import Session, aliased
+from sqlalchemy.orm import Session, aliased, selectinload
 
 from mapu_api.core.errors import AppError
 from mapu_api.modules.assignments.formatting import (
@@ -28,10 +28,11 @@ from mapu_api.modules.assignments.models import (
 from mapu_api.modules.audit.service import record_audit_event
 from mapu_api.modules.consent.models import ConsentDisposition, ConsentVersion
 from mapu_api.modules.organisation.models import Booth, User
-from mapu_api.modules.questionnaires.models import SurveyVersion
+from mapu_api.modules.questionnaires.models import Question, QuestionOption, SurveyVersion
 from mapu_api.modules.reports.daily_export import safe_excel_cell
 from mapu_api.modules.surveys.family_schemas import (
     ElectorSearchItemOut,
+    FamilyAnswerOut,
     FamilyFeedbackIn,
     FamilyMemberOut,
     FamilyMembersSaveRequest,
@@ -41,7 +42,12 @@ from mapu_api.modules.surveys.family_schemas import (
     FamilySurveySummaryOut,
     SharedBoothIssuesIn,
 )
-from mapu_api.modules.surveys.models import Visit, VisitElector
+from mapu_api.modules.surveys.models import (
+    Response,
+    ResponseSelectedOption,
+    Visit,
+    VisitElector,
+)
 
 _IST = ZoneInfo("Asia/Kolkata")
 
@@ -160,6 +166,56 @@ def search_electors_for_family(
     return out
 
 
+def get_elector_for_family(
+    db: Session,
+    *,
+    authorized_booths: set[UUID],
+    elector_id: UUID,
+) -> ElectorSearchItemOut:
+    row = db.execute(
+        select(BoothElector, Booth)
+        .join(Booth, Booth.id == BoothElector.booth_id)
+        .where(BoothElector.id == elector_id)
+    ).first()
+    if row is None:
+        raise AppError(404, "ELECTOR_NOT_FOUND", "Voter not found.")
+    be, booth = row
+    if be.booth_id not in authorized_booths:
+        raise AppError(403, "FORBIDDEN", "Voter booth is outside your authorised geographic scope.")
+    sub_vid = db.scalar(
+        select(Visit.id)
+        .join(VisitElector, VisitElector.visit_id == Visit.id)
+        .where(
+            VisitElector.elector_id == be.id,
+            VisitElector.consent_granted.is_(True),
+            Visit.status == "submitted",
+        )
+    )
+    return ElectorSearchItemOut(
+        elector_id=be.id,
+        booth_id=booth.id,
+        booth_code=booth.code,
+        booth_name=booth.display_name,
+        booth_short=format_short_booth_address(
+            booth_code=booth.code, booth_name=booth.display_name
+        ),
+        serial_number=be.serial_number,
+        full_name=format_voter_name(be.full_name) or be.full_name,
+        relative_name=format_voter_name(be.relative_name) if be.relative_name else None,
+        house_no=be.house_no,
+        short_address=format_short_elector_address(
+            house_no=be.house_no,
+            section_name=be.section_name,
+            full_address=be.address,
+        ),
+        epic_no=be.epic_no,
+        age=be.age,
+        gender=be.gender,
+        submitted_conflict=sub_vid is not None,
+        submitted_visit_id=sub_vid,
+    )
+
+
 def _build_family_detail(db: Session, visit: Visit) -> FamilySurveyDetailOut:
     assignment = db.get(Assignment, visit.assignment_id)
     if assignment is None:
@@ -213,6 +269,8 @@ def _build_family_detail(db: Session, visit: Visit) -> FamilySurveyDetailOut:
                 full_address=be.address,
             ),
             is_primary=ve.is_primary,
+            consent_granted=ve.consent_granted,
+            consented_at=ve.consented_at,
             family_connection=ve.family_connection,
             colour_grade=ve.colour_grade,  # type: ignore[arg-type]
             personal_issue=ve.personal_issue,
@@ -223,6 +281,25 @@ def _build_family_detail(db: Session, visit: Visit) -> FamilySurveyDetailOut:
             submitted_conflict=be.id in conflict_ids,
         )
         for ve, be, member_booth in ve_rows
+    ]
+
+    resp_rows = list(
+        db.scalars(
+            select(Response)
+            .where(Response.visit_id == visit.id)
+            .options(selectinload(Response.selected_options))
+        )
+    )
+    answers = [
+        FamilyAnswerOut(
+            question_id=r.question_id,
+            elector_id=r.elector_id,
+            option_ids=[so.option_id for so in r.selected_options],
+            yes_no_value=r.yes_no_value,
+            numeric_value=r.numeric_value,
+            text_value=r.text_value,
+        )
+        for r in resp_rows
     ]
 
     return FamilySurveyDetailOut(
@@ -245,6 +322,7 @@ def _build_family_detail(db: Session, visit: Visit) -> FamilySurveyDetailOut:
         respondent_name=visit.respondent_name,
         respondent_name_consent_at=visit.respondent_name_consent_at,
         members=members,
+        answers=answers,
         shared_booth_issues=_parse_json_model(visit.shared_booth_issues_json, SharedBoothIssuesIn),
         family_feedback=_parse_json_model(visit.family_feedback_json, FamilyFeedbackIn),
     )
@@ -278,7 +356,7 @@ def start_family_interview(
     primary_elector_id: UUID,
     booth_id: UUID | None = None,
     survey_version_id: UUID | None = None,
-    consent_granted: bool = True,
+    consent_granted: bool = False,
     request_id: str | None = None,
 ) -> FamilySurveyDetailOut:
     elector = db.get(BoothElector, primary_elector_id)
@@ -291,6 +369,23 @@ def start_family_interview(
             400,
             "BOOTH_MISMATCH",
             "Provided booth_id does not match the selected primary voter's booth.",
+        )
+
+    if consent_granted is not True:
+        record_audit_event(
+            db,
+            actor_user_id=field_worker_id,
+            action="family_interview.consent_declined",
+            target_type="booth",
+            target_id=elector.booth_id,
+            outcome="declined",
+            request_id=request_id,
+        )
+        db.commit()
+        raise AppError(
+            409,
+            "CONSENT_DECLINED",
+            "Explicit consent is required; no voter-linked survey record was created.",
         )
 
     submitted_existing = db.scalar(
@@ -351,7 +446,7 @@ def start_family_interview(
     ref = HouseholdReference(
         booth_id=elector.booth_id,
         reference_code=ref_code,
-        status="in_progress" if consent_granted else "declined",
+        status="in_progress",
         is_synthetic=elector.is_synthetic,
         created_by=field_worker_id,
     )
@@ -364,7 +459,7 @@ def start_family_interview(
         elector_id=elector.id,
         field_worker_id=field_worker_id,
         assigned_by=field_worker_id,
-        status="in_progress" if consent_granted else "declined",
+        status="in_progress",
         valid_from=now,
     )
     db.add(assignment)
@@ -375,23 +470,10 @@ def start_family_interview(
         household_reference_id=ref.id,
         consent_version_id=consent_version.id,
         field_worker_id=field_worker_id,
-        outcome="granted" if consent_granted else "declined",
+        outcome="granted",
         recorded_at=now,
     )
     db.add(disposition)
-
-    if not consent_granted:
-        record_audit_event(
-            db,
-            actor_user_id=field_worker_id,
-            action="family_interview.consent_declined",
-            target_type="assignment",
-            target_id=assignment.id,
-            outcome="success",
-            request_id=request_id,
-        )
-        db.commit()
-        raise AppError(409, "CONSENT_DECLINED", "Consent declined; family interview not started.")
 
     visit = Visit(
         household_reference_id=ref.id,
@@ -414,6 +496,8 @@ def start_family_interview(
         visit_id=visit.id,
         elector_id=elector.id,
         is_primary=True,
+        consent_granted=True,
+        consented_at=now,
         family_connection="Self",
         colour_grade="not_recorded",
     )
@@ -471,7 +555,7 @@ def save_family_members_and_survey(
 
     seen_ids: set[UUID] = set()
     primary_count = 0
-    for m in payload.members:
+    for idx, m in enumerate(payload.members):
         if m.elector_id in seen_ids:
             raise AppError(
                 422,
@@ -484,10 +568,35 @@ def save_family_members_and_survey(
     if primary_count > 1:
         raise AppError(422, "MULTIPLE_PRIMARY_VOTERS", "Only one primary voter may be selected.")
 
+    primary_idx = (
+        next(i for i, m in enumerate(payload.members) if m.is_primary) if primary_count == 1 else 0
+    )
+    if payload.members[primary_idx].consent_granted is not True:
+        raise AppError(
+            409,
+            "PRIMARY_CONSENT_REQUIRED",
+            "Explicit primary participant consent is required.",
+        )
+
+    consenting_members = [
+        (i == primary_idx, m)
+        for i, m in enumerate(payload.members)
+        if i == primary_idx or m.consent_granted is True
+    ]
+    consenting_ids = {m.elector_id for _, m in consenting_members}
+
+    for ans in payload.answers:
+        if ans.elector_id is not None and ans.elector_id not in consenting_ids:
+            raise AppError(
+                422,
+                "NON_CONSENTING_PARTICIPANT_ANSWER",
+                "Cannot save questionnaire answers for a participant without explicit consent.",
+            )
+
     electors = {
-        e.id: e for e in db.scalars(select(BoothElector).where(BoothElector.id.in_(seen_ids)))
+        e.id: e for e in db.scalars(select(BoothElector).where(BoothElector.id.in_(consenting_ids)))
     }
-    if len(electors) != len(seen_ids):
+    if len(electors) != len(consenting_ids):
         raise AppError(404, "ELECTOR_NOT_FOUND", "One or more selected voters were not found.")
 
     for elector in electors.values():
@@ -503,7 +612,8 @@ def save_family_members_and_survey(
             select(VisitElector.elector_id)
             .join(Visit, Visit.id == VisitElector.visit_id)
             .where(
-                VisitElector.elector_id.in_(seen_ids),
+                VisitElector.elector_id.in_(consenting_ids),
+                VisitElector.consent_granted.is_(True),
                 VisitElector.visit_id != visit.id,
                 Visit.status == "submitted",
             )
@@ -515,6 +625,51 @@ def save_family_members_and_survey(
             "ELECTOR_ALREADY_SUBMITTED",
             "One or more selected voters are already recorded in a submitted survey.",
         )
+
+    # Validate questionnaire answers against visit.survey_version_id
+    questions_map: dict[UUID, Question] = {}
+    options_by_q: dict[UUID, set[UUID]] = {}
+    if payload.answers:
+        q_rows = list(
+            db.scalars(
+                select(Question)
+                .where(Question.survey_version_id == visit.survey_version_id)
+                .options(selectinload(Question.options))
+            )
+        )
+        questions_map = {q.id: q for q in q_rows}
+        options_by_q = {q.id: {o.id for o in q.options} for q in q_rows}
+        seen_answer_keys: set[tuple[UUID, UUID | None]] = set()
+        for ans in payload.answers:
+            key = (ans.question_id, ans.elector_id)
+            if key in seen_answer_keys:
+                raise AppError(
+                    422,
+                    "DUPLICATE_QUESTION_ANSWER",
+                    "Duplicate answer for the same question and participant.",
+                )
+            seen_answer_keys.add(key)
+            q = questions_map.get(ans.question_id)
+            if q is None:
+                raise AppError(
+                    422,
+                    "INVALID_QUESTION",
+                    "Question does not belong to this survey version.",
+                )
+            if ans.option_ids:
+                valid_opts = options_by_q.get(q.id, set())
+                if not set(ans.option_ids).issubset(valid_opts):
+                    raise AppError(
+                        422,
+                        "INVALID_OPTION",
+                        "Selected option does not belong to this question.",
+                    )
+                if q.question_type == "single_choice" and len(ans.option_ids) > 1:
+                    raise AppError(
+                        422,
+                        "MULTIPLE_OPTIONS_NOT_ALLOWED",
+                        "Single-choice question accepts at most one option.",
+                    )
 
     now = datetime.now(UTC)
     visit.is_family_survey = True
@@ -534,15 +689,17 @@ def save_family_members_and_survey(
     visit.version_lock += 1
 
     db.execute(delete(VisitElector).where(VisitElector.visit_id == visit.id))
+    db.execute(delete(Response).where(Response.visit_id == visit.id))
     db.flush()
 
-    for idx, m in enumerate(payload.members):
-        is_primary = m.is_primary if primary_count == 1 else (idx == 0)
+    for is_primary, m in consenting_members:
         db.add(
             VisitElector(
                 visit_id=visit.id,
                 elector_id=m.elector_id,
                 is_primary=is_primary,
+                consent_granted=True,
+                consented_at=m.consented_at or now,
                 family_connection=(m.family_connection or ("Self" if is_primary else None)),
                 colour_grade=m.colour_grade,
                 personal_issue=(m.personal_issue.strip() if m.personal_issue else None),
@@ -554,6 +711,20 @@ def save_family_members_and_survey(
                 response_status=(m.response_status.strip() if m.response_status else None),
             )
         )
+
+    for ans in payload.answers:
+        resp = Response(
+            visit_id=visit.id,
+            question_id=ans.question_id,
+            elector_id=ans.elector_id,
+            yes_no_value=ans.yes_no_value,
+            numeric_value=ans.numeric_value,
+            text_value=(ans.text_value.strip() if ans.text_value else None),
+        )
+        db.add(resp)
+        db.flush()
+        for oid in ans.option_ids:
+            db.add(ResponseSelectedOption(response_id=resp.id, option_id=oid))
 
     if payload.submit:
         consent = db.scalar(
@@ -725,6 +896,7 @@ def query_family_survey_report(
         .outerjoin(ConsentDisposition, ConsentDisposition.assignment_id == Assignment.id)
         .where(
             Visit.is_family_survey.is_(True),
+            VisitElector.consent_granted.is_(True),
             Assignment.booth_id.in_(authorized_booth_ids),
             BoothElector.booth_id.in_(authorized_booth_ids),
         )
@@ -760,19 +932,62 @@ def query_family_survey_report(
     if not raw_rows:
         return FamilySurveyReportOut(total_rows=0, total_families=0, rows=[])
 
-    # Identify primary voter per visit
+    # Identify primary voter per visit and load questionnaire responses
     visit_ids = {v.id for _, v, _, _, _, _, _, _ in raw_rows}
     primary_map: dict[UUID, str] = {}
     for ve, be in db.execute(
         select(VisitElector, BoothElector)
         .join(BoothElector, BoothElector.id == VisitElector.elector_id)
-        .where(VisitElector.visit_id.in_(visit_ids), VisitElector.is_primary.is_(True))
+        .where(
+            VisitElector.visit_id.in_(visit_ids),
+            VisitElector.is_primary.is_(True),
+            VisitElector.consent_granted.is_(True),
+        )
     ).all():
         primary_map[ve.visit_id] = format_voter_name(be.full_name) or be.full_name
+
+    # Load saved Response rows for these visits (individual & household)
+    answers_by_key: dict[tuple[UUID, UUID | None], list[str]] = {}
+    resp_rows = db.execute(
+        select(Response, Question)
+        .join(Question, Question.id == Response.question_id)
+        .where(Response.visit_id.in_(visit_ids))
+        .options(selectinload(Response.selected_options))
+        .order_by(Question.display_order.asc())
+    ).all()
+    if resp_rows:
+        opt_ids = {so.option_id for r, _ in resp_rows for so in r.selected_options}
+        opt_labels: dict[UUID, str] = {}
+        if opt_ids:
+            opt_labels = {
+                o.id: o.option_label
+                for o in db.scalars(select(QuestionOption).where(QuestionOption.id.in_(opt_ids)))
+            }
+        for r, q in resp_rows:
+            val_parts: list[str] = []
+            if r.selected_options:
+                val_parts.append(
+                    ", ".join(
+                        opt_labels.get(so.option_id, str(so.option_id)) for so in r.selected_options
+                    )
+                )
+            if r.yes_no_value is not None:
+                val_parts.append("Yes" if r.yes_no_value else "No")
+            if r.numeric_value is not None:
+                val_parts.append(str(r.numeric_value))
+            if r.text_value:
+                val_parts.append(r.text_value)
+            if val_parts:
+                answers_by_key.setdefault((r.visit_id, r.elector_id), []).append(
+                    f"{q.prompt_text}: {' / '.join(val_parts)}"
+                )
 
     report_rows: list[FamilySurveyReportRowOut] = []
     for ve, visit, _assignment, p_booth, m_booth, be, user, consent in raw_rows:
         ts = (visit.submitted_at or visit.last_saved_at).astimezone(_IST)
+        q_parts = list(answers_by_key.get((visit.id, be.id), []))
+        if ve.is_primary:
+            q_parts.extend(answers_by_key.get((visit.id, None), []))
         report_rows.append(
             FamilySurveyReportRowOut(
                 visit_id=visit.id,
@@ -797,9 +1012,17 @@ def query_family_survey_report(
                 follow_up_priority=ve.follow_up_priority,
                 personal_issue_category=ve.personal_issue_category,
                 personal_issue=ve.personal_issue,
-                shared_booth_issues=_format_shared_issues_text(visit.shared_booth_issues_json)
-                or None,
-                family_feedback=_format_feedback_text(visit.family_feedback_json) or None,
+                response_status=ve.response_status,
+                remarks=ve.remarks,
+                questionnaire_answers=" | ".join(q_parts) if q_parts else None,
+                shared_booth_issues=(
+                    _format_shared_issues_text(visit.shared_booth_issues_json) or None
+                )
+                if ve.is_primary
+                else None,
+                family_feedback=(_format_feedback_text(visit.family_feedback_json) or None)
+                if ve.is_primary
+                else None,
                 consent_status=consent.outcome if consent else "granted",
             )
         )
@@ -830,6 +1053,9 @@ def build_family_surveys_excel(report: FamilySurveyReportOut) -> bytes:
         "Issue Follow-up Priority",
         "Personal Issue Category",
         "Personal Issue",
+        "Response Status",
+        "Remarks",
+        "Questionnaire Answers",
         "Shared Booth Issues",
         "Family Feedback",
         "Consent Status",
@@ -859,6 +1085,9 @@ def build_family_surveys_excel(report: FamilySurveyReportOut) -> bytes:
                 safe_excel_cell(row.follow_up_priority or row.colour_grade),
                 safe_excel_cell(row.personal_issue_category or ""),
                 safe_excel_cell(row.personal_issue or ""),
+                safe_excel_cell(row.response_status or ""),
+                safe_excel_cell(row.remarks or ""),
+                safe_excel_cell(row.questionnaire_answers or ""),
                 safe_excel_cell(row.shared_booth_issues or ""),
                 safe_excel_cell(row.family_feedback or ""),
                 safe_excel_cell(row.consent_status),

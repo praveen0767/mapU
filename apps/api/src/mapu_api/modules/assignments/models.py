@@ -11,6 +11,7 @@ from sqlalchemy import (
     Integer,
     String,
     UniqueConstraint,
+    func,
     text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
@@ -82,6 +83,11 @@ class BoothElector(Base):
 
 
 Index("ix_booth_electors_booth_name", BoothElector.booth_id, BoothElector.full_name)
+Index(
+    "ix_booth_electors_full_name_lower",
+    BoothElector.booth_id,
+    func.lower(BoothElector.full_name),
+)
 
 
 class Assignment(Base):

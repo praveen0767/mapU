@@ -1528,6 +1528,8 @@ export interface ElectorSearchItem {
 export interface FamilyMemberInput {
   elector_id: string;
   is_primary: boolean;
+  consent_granted: boolean;
+  consented_at?: string | null;
   family_connection: string | null;
   colour_grade: ColourGrade;
   personal_issue: string | null;

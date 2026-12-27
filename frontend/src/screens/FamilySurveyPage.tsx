@@ -124,6 +124,7 @@ function makeIdempotencyKey(visitId: string): string {
 export function FamilySurveyPage() {
   const searchParams = useSearchParams();
   const initialVisitId = searchParams?.get('visitId') || null;
+  const initialElectorId = searchParams?.get('electorId') || null;
 
   // Step 1: Primary voter search & consent gate (defaults to false — explicit consent required)
   const [primaryQuery, setPrimaryQuery] = useState('');
@@ -184,6 +185,8 @@ export function FamilySurveyPage() {
     const baseMembers: MemberCardState[] = detail.members.map((m) => ({
       elector_id: m.elector_id,
       is_primary: m.is_primary,
+      consent_granted: m.consent_granted ?? m.is_primary,
+      consented_at: m.consented_at ?? detail.consented_at,
       family_connection: m.family_connection ?? (m.is_primary ? 'Self' : 'Not specified'),
       colour_grade: m.colour_grade,
       personal_issue: m.personal_issue ?? '',
@@ -267,8 +270,25 @@ export function FamilySurveyPage() {
       void loadVisitById(initialVisitId);
     } else {
       void loadRecentDrafts();
+      if (initialElectorId) {
+        void (async () => {
+          try {
+            const elector = await apiRequest<ElectorSearchItem>(
+              `/me/electors/${encodeURIComponent(initialElectorId)}`
+            );
+            setSelectedPrimary(elector);
+            setPrimaryQuery(elector.full_name);
+          } catch (err) {
+            setError(
+              err instanceof ApiError
+                ? err.message
+                : 'Unable to load the selected voter record.'
+            );
+          }
+        })();
+      }
     }
-  }, [initialVisitId, loadVisitById, loadRecentDrafts]);
+  }, [initialVisitId, initialElectorId, loadVisitById, loadRecentDrafts]);
 
   // Debounced server-side primary voter search
   useEffect(() => {
@@ -421,6 +441,8 @@ export function FamilySurveyPage() {
       {
         elector_id: item.elector_id,
         is_primary: false,
+        consent_granted: false,
+        consented_at: null,
         family_connection: 'Not specified',
         colour_grade: 'not_recorded',
         personal_issue: '',
@@ -469,17 +491,21 @@ export function FamilySurveyPage() {
     setNotice(null);
 
     const idempotencyKey = makeIdempotencyKey(visit.visit_id);
-    const payloadMembers: FamilyMemberInput[] = members.map((m) => ({
-      elector_id: m.elector_id,
-      is_primary: m.is_primary,
-      family_connection: m.family_connection || null,
-      colour_grade: m.colour_grade,
-      personal_issue: m.personal_issue?.trim() || null,
-      personal_issue_category: m.personal_issue_category?.trim() || null,
-      follow_up_priority: m.follow_up_priority?.trim() || null,
-      remarks: m.remarks?.trim() || null,
-      response_status: m.response_status?.trim() || null,
-    }));
+    const payloadMembers: FamilyMemberInput[] = members
+      .filter((m) => m.is_primary || m.consent_granted)
+      .map((m) => ({
+        elector_id: m.elector_id,
+        is_primary: m.is_primary,
+        consent_granted: m.is_primary ? true : m.consent_granted,
+        consented_at: m.consented_at ?? null,
+        family_connection: m.family_connection || null,
+        colour_grade: m.colour_grade,
+        personal_issue: m.personal_issue?.trim() || null,
+        personal_issue_category: m.personal_issue_category?.trim() || null,
+        follow_up_priority: m.follow_up_priority?.trim() || null,
+        remarks: m.remarks?.trim() || null,
+        response_status: m.response_status?.trim() || null,
+      }));
 
     const cleanedIssues: SharedBoothIssues = {
       categories: sharedIssues.categories,
@@ -966,6 +992,35 @@ export function FamilySurveyPage() {
                     <div className="rounded-lg bg-amber-50 border border-amber-200 px-2.5 py-1.5 text-[11px] text-amber-800 flex items-center gap-1.5">
                       <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
                       <span>This voter is already in another submitted survey.</span>
+                    </div>
+                  )}
+
+                  {!m.is_primary && (
+                    <div className="rounded-lg border border-mapu-border bg-mapu-canvas p-2.5 space-y-1">
+                      <label className="flex items-start gap-2 text-xs text-mapu-navy cursor-pointer">
+                        <input
+                          type="checkbox"
+                          disabled={visit.status === 'submitted'}
+                          checked={m.consent_granted}
+                          onChange={(e) =>
+                            updateMember(m.elector_id, {
+                              consent_granted: e.target.checked,
+                              consented_at: e.target.checked ? new Date().toISOString() : null,
+                            })
+                          }
+                          className="mt-0.5 h-4 w-4 rounded border-mapu-border accent-mapu-navy"
+                        />
+                        <span>
+                          Participant independently gave consent to participate and record their
+                          details.
+                        </span>
+                      </label>
+                      {!m.consent_granted && (
+                        <p className="text-[11px] text-amber-800">
+                          Consent not granted — this person will be excluded from submission and no
+                          voter-linked record will be saved.
+                        </p>
+                      )}
                     </div>
                   )}
 

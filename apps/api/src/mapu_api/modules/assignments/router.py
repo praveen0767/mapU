@@ -73,6 +73,7 @@ from mapu_api.modules.surveys.family_schemas import (
     FamilySurveyDetailOut,
 )
 from mapu_api.modules.surveys.family_service import (
+    get_elector_for_family,
     search_electors_for_family,
     start_family_interview,
 )
@@ -281,6 +282,20 @@ def search_my_electors(
         q=q,
         booth_id=booth_id,
         limit=limit,
+    )
+
+
+@router.get("/me/electors/{elector_id}", response_model=ElectorSearchItemOut)
+def get_my_elector(
+    elector_id: UUID,
+    auth: AuthContext = Depends(require_permission(PERM_VISITS_WRITE_OWN)),
+    db: Session = Depends(get_db),
+) -> ElectorSearchItemOut:
+    allowed_booths = get_authorized_booth_ids(db, auth)
+    return get_elector_for_family(
+        db,
+        authorized_booths=allowed_booths,
+        elector_id=elector_id,
     )
 
 

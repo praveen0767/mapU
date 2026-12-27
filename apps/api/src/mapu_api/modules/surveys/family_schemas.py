@@ -1,4 +1,5 @@
 from datetime import date, datetime
+from decimal import Decimal
 from typing import Literal
 from uuid import UUID
 
@@ -28,6 +29,8 @@ class ElectorSearchItemOut(BaseModel):
 class FamilyMemberIn(BaseModel):
     elector_id: UUID
     is_primary: bool = False
+    consent_granted: bool = False
+    consented_at: datetime | None = None
     family_connection: str | None = Field(default=None, max_length=64)
     colour_grade: ColourGrade = "not_recorded"
     personal_issue: str | None = Field(default=None, max_length=2000)
@@ -35,6 +38,24 @@ class FamilyMemberIn(BaseModel):
     follow_up_priority: str | None = Field(default=None, max_length=24)
     remarks: str | None = Field(default=None, max_length=2000)
     response_status: str | None = Field(default=None, max_length=32)
+
+
+class FamilyAnswerIn(BaseModel):
+    question_id: UUID
+    elector_id: UUID | None = None
+    option_ids: list[UUID] = Field(default_factory=list)
+    yes_no_value: bool | None = None
+    numeric_value: Decimal | None = None
+    text_value: str | None = Field(default=None, max_length=2000)
+
+
+class FamilyAnswerOut(BaseModel):
+    question_id: UUID
+    elector_id: UUID | None = None
+    option_ids: list[UUID] = Field(default_factory=list)
+    yes_no_value: bool | None = None
+    numeric_value: Decimal | None = None
+    text_value: str | None = None
 
 
 class SharedBoothIssuesIn(BaseModel):
@@ -53,12 +74,13 @@ class FamilyInterviewStartRequest(BaseModel):
     primary_elector_id: UUID
     booth_id: UUID | None = None
     survey_version_id: UUID | None = None
-    consent_granted: bool = True
+    consent_granted: bool = False
 
 
 class FamilyMembersSaveRequest(BaseModel):
     version_lock: int = Field(ge=1)
     members: list[FamilyMemberIn] = Field(min_length=1)
+    answers: list[FamilyAnswerIn] = Field(default_factory=list)
     shared_booth_issues: SharedBoothIssuesIn = Field(default_factory=SharedBoothIssuesIn)
     family_feedback: FamilyFeedbackIn = Field(default_factory=FamilyFeedbackIn)
     respondent_name: str | None = Field(default=None, max_length=200)
@@ -77,6 +99,8 @@ class FamilyMemberOut(BaseModel):
     relative_name: str | None = None
     short_address: str = "N/A"
     is_primary: bool
+    consent_granted: bool = False
+    consented_at: datetime | None = None
     family_connection: str | None = None
     colour_grade: ColourGrade
     personal_issue: str | None = None
@@ -105,6 +129,7 @@ class FamilySurveyDetailOut(BaseModel):
     respondent_name: str | None = None
     respondent_name_consent_at: datetime | None = None
     members: list[FamilyMemberOut]
+    answers: list[FamilyAnswerOut] = Field(default_factory=list)
     shared_booth_issues: SharedBoothIssuesIn
     family_feedback: FamilyFeedbackIn
 
@@ -142,6 +167,9 @@ class FamilySurveyReportRowOut(BaseModel):
     follow_up_priority: str | None = None
     personal_issue_category: str | None = None
     personal_issue: str | None = None
+    response_status: str | None = None
+    remarks: str | None = None
+    questionnaire_answers: str | None = None
     shared_booth_issues: str | None = None
     family_feedback: str | None = None
     consent_status: str

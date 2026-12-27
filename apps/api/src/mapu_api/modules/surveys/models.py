@@ -83,13 +83,13 @@ Index("ix_visits_worker_submitted", Visit.field_worker_id, Visit.submitted_at)
 
 class Response(Base):
     __tablename__ = "responses"
-    __table_args__ = (
-        UniqueConstraint("visit_id", "question_id", name="uq_responses_visit_question"),
-    )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
     visit_id: Mapped[UUID] = mapped_column(ForeignKey("visits.id", ondelete="CASCADE"), index=True)
     question_id: Mapped[UUID] = mapped_column(ForeignKey("questions.id", ondelete="RESTRICT"))
+    elector_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("booth_electors.id", ondelete="RESTRICT"), nullable=True, index=True
+    )
     yes_no_value: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     numeric_value: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
     text_value: Mapped[str | None] = mapped_column(String(2000), nullable=True)
@@ -102,6 +102,23 @@ class Response(Base):
     selected_options: Mapped[list["ResponseSelectedOption"]] = relationship(
         back_populates="response", cascade="all, delete-orphan", lazy="raise"
     )
+
+
+Index(
+    "uq_responses_visit_question_household",
+    Response.visit_id,
+    Response.question_id,
+    unique=True,
+    postgresql_where=text("elector_id IS NULL"),
+)
+Index(
+    "uq_responses_visit_question_elector",
+    Response.visit_id,
+    Response.question_id,
+    Response.elector_id,
+    unique=True,
+    postgresql_where=text("elector_id IS NOT NULL"),
+)
 
 
 class ResponseSelectedOption(Base):
@@ -147,6 +164,10 @@ class VisitElector(Base):
             "colour_grade IN ('green', 'yellow', 'red', 'not_recorded')",
             name="ck_visit_electors_colour_grade",
         ),
+        CheckConstraint(
+            "NOT consent_granted OR consented_at IS NOT NULL",
+            name="ck_visit_electors_consent_ts",
+        ),
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
@@ -157,6 +178,10 @@ class VisitElector(Base):
     is_primary: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default=text("false"), nullable=False
     )
+    consent_granted: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False
+    )
+    consented_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     family_connection: Mapped[str | None] = mapped_column(String(64), nullable=True)
     colour_grade: Mapped[str] = mapped_column(
         String(24), default="not_recorded", server_default=text("'not_recorded'"), nullable=False
