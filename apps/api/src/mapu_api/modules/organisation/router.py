@@ -19,6 +19,7 @@ from mapu_api.modules.access_control.policy import (
     PERM_GEOGRAPHY_MANAGE,
     PERM_GEOGRAPHY_READ,
     ROLE_ADMIN,
+    ROLE_CANDIDATE,
     ROLE_RESEARCHER,
 )
 from mapu_api.modules.assignments.formatting import format_short_booth_address, format_voter_name
@@ -189,11 +190,11 @@ def update_booth(
 
 
 def _require_admin_or_researcher(auth: AuthContext) -> None:
-    if not (auth.roles & {ROLE_ADMIN, ROLE_RESEARCHER}):
+    if not (auth.roles & {ROLE_ADMIN, ROLE_RESEARCHER, ROLE_CANDIDATE}):
         raise AppError(
             403,
             "CADRE_ACCESS_DENIED",
-            "Cadre directory is restricted to Administrators and Political Researchers.",
+            "Cadre directory is restricted to Administrators, Political Researchers, and Candidates.",
         )
 
 

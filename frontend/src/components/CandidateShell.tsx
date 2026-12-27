@@ -3,7 +3,7 @@
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { BookOpen, Globe, LogOut, MapPin, Menu, ShieldCheck, X } from 'lucide-react';
+import { BookOpen, Globe, LogOut, MapPin, Menu, ShieldCheck, Users, X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { LOCALE_OPTIONS, useLocale, type SupportedLocale } from '../i18n';
 import { UnauthorizedPage } from '../screens/UnauthorizedPage';
@@ -62,6 +62,12 @@ export function CandidateShell({ children }: { children: React.ReactNode }) {
       active:
         pathname === '/candidate/research-summary' ||
         pathname.startsWith('/candidate/research-summary/'),
+    },
+    {
+      href: '/candidate/cadres',
+      label: 'Cadre Directory',
+      icon: Users,
+      active: pathname === '/candidate/cadres' || pathname.startsWith('/candidate/cadres/'),
     },
   ];
 
