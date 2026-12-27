@@ -13,6 +13,12 @@ import {
 } from 'lucide-react';
 import { apiRequest, ApiError } from '../api/client';
 import {
+  formatUserDirectoryError,
+  loadAllEligibleSurveyors,
+  type PaginatedUserItem,
+  type PaginatedUserListOut,
+} from '../lib/surveyorDirectory';
+import {
   Button,
   EmptyStatePanel,
   ErrorStatePanel,
@@ -43,9 +49,9 @@ export function AssignmentPlannerPage() {
   const [selectedPhase, setSelectedPhase] = useState<SurveyPhaseDetail | null>(null);
   const [constituencies, setConstituencies] = useState<Constituency[]>([]);
   const [booths, setBooths] = useState<Booth[]>([]);
-  const [workers, setWorkers] = useState<
-    Array<{ id: string; display_name: string; email?: string; username?: string | null }>
-  >([]);
+  const [workers, setWorkers] = useState<PaginatedUserItem[]>([]);
+  const [workersLoading, setWorkersLoading] = useState(true);
+  const [workersError, setWorkersError] = useState<string | null>(null);
 
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -64,24 +70,32 @@ export function AssignmentPlannerPage() {
   const [selectedWorkerIds, setSelectedWorkerIds] = useState<string[]>([]);
   const [addSurveyorIds, setAddSurveyorIds] = useState<string[]>([]);
 
+  const loadWorkers = useCallback(async () => {
+    setWorkersLoading(true);
+    setWorkersError(null);
+    try {
+      const eligible = await loadAllEligibleSurveyors((offset, limit) =>
+        apiRequest<PaginatedUserListOut>(
+          `/users?status=active&limit=${limit}&offset=${offset}`
+        )
+      );
+      setWorkers(eligible);
+    } catch (err) {
+      setWorkers([]);
+      setWorkersError(formatUserDirectoryError(err));
+    } finally {
+      setWorkersLoading(false);
+    }
+  }, []);
+
   const loadData = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const [phaseRows, constRows, boothRows, userRows] = await Promise.all([
+      const [phaseRows, constRows, boothRows] = await Promise.all([
         apiRequest<SurveyPhaseSummary[]>('/phases'),
         apiRequest<Constituency[]>('/constituencies'),
         apiRequest<Booth[]>('/booths?limit=200').catch(() => []),
-        apiRequest<
-          Array<{
-            id: string;
-            display_name: string;
-            email?: string;
-            username?: string | null;
-            roles?: string[];
-            status?: string;
-          }>
-        >('/users?limit=200').catch(() => []),
       ]);
       setPhases(phaseRows);
       setConstituencies(constRows);
@@ -89,10 +103,6 @@ export function AssignmentPlannerPage() {
         setConstituencyId(constRows[0].id);
       }
       setBooths(boothRows);
-      const fieldWorkers = userRows.filter(
-        (u) => (!u.status || u.status === 'active') && (!u.roles || u.roles.includes('FIELD_WORKER'))
-      );
-      setWorkers(fieldWorkers);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to load survey phases.');
     } finally {
@@ -102,7 +112,8 @@ export function AssignmentPlannerPage() {
 
   useEffect(() => {
     void loadData();
-  }, [loadData]);
+    void loadWorkers();
+  }, [loadData, loadWorkers]);
 
   const openPhase = async (phaseId: string) => {
     setBusy(true);
@@ -386,25 +397,59 @@ export function AssignmentPlannerPage() {
             </div>
 
             <div className="space-y-2">
-              <div className="text-xs font-semibold text-slate-700">
-                Assign Surveyors ({selectedWorkerIds.length} selected)
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-xs font-semibold text-slate-700">
+                  Assign Surveyors ({selectedWorkerIds.length} selected)
+                </div>
+                <button
+                  type="button"
+                  disabled={workersLoading}
+                  onClick={() => void loadWorkers()}
+                  className="text-xs font-semibold text-blue-700 hover:underline disabled:opacity-50"
+                >
+                  {workersLoading ? 'Loading…' : 'Refresh Surveyors'}
+                </button>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2 max-h-40 overflow-y-auto rounded-lg border border-slate-200 p-3">
-                {workers.map((w) => (
-                  <label
-                    key={w.id}
-                    className="flex items-center gap-2 text-xs text-slate-800 cursor-pointer"
+              {workersLoading ? (
+                <div className="text-xs text-slate-500 py-2">Loading eligible field surveyors…</div>
+              ) : workersError ? (
+                <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800 flex items-center justify-between gap-2">
+                  <span>{workersError}</span>
+                  <button
+                    type="button"
+                    onClick={() => void loadWorkers()}
+                    className="font-bold underline shrink-0"
                   >
-                    <input
-                      type="checkbox"
-                      checked={selectedWorkerIds.includes(w.id)}
-                      onChange={() => toggleWorker(w.id)}
-                      className="rounded border-slate-300"
-                    />
-                    <span className="truncate">{w.display_name}</span>
-                  </label>
-                ))}
-              </div>
+                    Retry
+                  </button>
+                </div>
+              ) : workers.length === 0 ? (
+                <div className="text-xs text-slate-500 py-2">
+                  No active field surveyors found.
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2 max-h-40 overflow-y-auto rounded-lg border border-slate-200 p-3">
+                  {workers.map((w) => (
+                    <label
+                      key={w.id}
+                      className="flex items-center gap-2 text-xs text-slate-800 cursor-pointer"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={selectedWorkerIds.includes(w.id)}
+                        onChange={() => toggleWorker(w.id)}
+                        className="rounded border-slate-300"
+                      />
+                      <span className="truncate">
+                        {w.display_name}
+                        {(w.username || w.email) && (
+                          <span className="text-slate-500"> ({w.username || w.email})</span>
+                        )}
+                      </span>
+                    </label>
+                  ))}
+                </div>
+              )}
             </div>
 
             <div className="flex items-center gap-2">
@@ -550,15 +595,38 @@ export function AssignmentPlannerPage() {
                   <span className="text-xs font-semibold text-slate-800">
                     Add Surveyors ({addSurveyorIds.length} selected)
                   </span>
-                  <Button
-                    type="button"
-                    disabled={busy || addSurveyorIds.length === 0}
-                    onClick={() => void handleAddSurveyors(selectedPhase.id)}
-                  >
-                    Add Surveyors
-                  </Button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={workersLoading}
+                      onClick={() => void loadWorkers()}
+                      className="text-xs font-semibold text-blue-700 hover:underline disabled:opacity-50"
+                    >
+                      {workersLoading ? 'Loading…' : 'Refresh'}
+                    </button>
+                    <Button
+                      type="button"
+                      disabled={busy || workersLoading || addSurveyorIds.length === 0}
+                      onClick={() => void handleAddSurveyors(selectedPhase.id)}
+                    >
+                      Add Surveyors
+                    </Button>
+                  </div>
                 </div>
-                {(() => {
+                {workersLoading ? (
+                  <div className="text-xs text-slate-500">Loading eligible field surveyors…</div>
+                ) : workersError ? (
+                  <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800 flex items-center justify-between gap-2">
+                    <span>{workersError}</span>
+                    <button
+                      type="button"
+                      onClick={() => void loadWorkers()}
+                      className="font-bold underline shrink-0"
+                    >
+                      Retry
+                    </button>
+                  </div>
+                ) : (() => {
                   const activeIds = new Set(
                     selectedPhase.surveyors
                       .filter((s) => s.status === 'active')
@@ -568,7 +636,9 @@ export function AssignmentPlannerPage() {
                   if (availableWorkers.length === 0) {
                     return (
                       <div className="text-xs text-slate-500">
-                        All active field surveyors are already assigned to this phase.
+                        {workers.length === 0
+                          ? 'No active field surveyors found.'
+                          : 'All active field surveyors are already assigned to this phase.'}
                       </div>
                     );
                   }
