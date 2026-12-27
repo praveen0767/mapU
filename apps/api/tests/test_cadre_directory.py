@@ -1,4 +1,4 @@
-"""Integration tests for Party Cadre Directory (strictly ADMIN and RESEARCHER only)."""
+"""Integration tests for Party Cadre Directory (ADMIN, RESEARCHER, and scoped CANDIDATE)."""
 
 from uuid import UUID, uuid4
 
@@ -10,6 +10,7 @@ from mapu_api.core.security import hash_password
 from mapu_api.modules.access_control.policy import (
     ROLE_ADMIN,
     ROLE_AUDITOR,
+    ROLE_CANDIDATE,
     ROLE_COORDINATOR,
     ROLE_FIELD_WORKER,
     ROLE_RESEARCHER,
@@ -70,6 +71,33 @@ def test_cadre_directory_admin_researcher_only_and_search(
         source_reference="PARCEM.pdf",
     )
     db_session.add(cm)
+
+    # Cadre in a separate constituency to verify non-admin scope filtering.
+    other_c = api_client.post(
+        "/api/v1/constituencies",
+        headers={"X-CSRF-Token": csrf},
+        json={"code": f"AC-OUT-{uuid4().hex[:4].upper()}", "name": "Outside Cadre Test"},
+    ).json()
+    other_b = api_client.post(
+        "/api/v1/booths",
+        headers={"X-CSRF-Token": csrf},
+        json={
+            "constituency_id": other_c["id"],
+            "code": "AC01-OUT-01",
+            "display_name": "Outside Scope Booth",
+        },
+    ).json()
+    outside_cm = CadreMember(
+        constituency_id=UUID(other_c["id"]),
+        booth_id=UUID(other_b["id"]),
+        booth_number=99,
+        serial_number=1,
+        full_name="Outside Scope Cadre",
+        village="Outside",
+        phone_number="9000000000",
+        source_reference="OUTSIDE.pdf",
+    )
+    db_session.add(outside_cm)
     db_session.commit()
 
     # ADMIN can read, search, and export CSV
@@ -114,6 +142,7 @@ def test_cadre_directory_admin_researcher_only_and_search(
     fw_email = _make_user(ROLE_FIELD_WORKER)
     coord_email = _make_user(ROLE_COORDINATOR)
     aud_email = _make_user(ROLE_AUDITOR)
+    cand_email = _make_user(ROLE_CANDIDATE)
 
     api_client.post("/api/v1/auth/logout", headers={"X-CSRF-Token": csrf})
 
@@ -124,6 +153,23 @@ def test_cadre_directory_admin_researcher_only_and_search(
     assert r_res.status_code == 200
     assert r_res.json()["total"] == 1
     api_client.post("/api/v1/auth/logout", headers={"X-CSRF-Token": r_csrf})
+
+    # CANDIDATE is allowed, scoped to authorised constituency booths only.
+    api_client.post("/api/v1/auth/login", json={"email": cand_email, "password": TEST_PASSWORD})
+    c_csrf = api_client.cookies.get("mapu_csrf")
+    cand_res = api_client.get("/api/v1/cadres")
+    assert cand_res.status_code == 200, cand_res.text
+    cand_body = cand_res.json()
+    assert cand_body["total"] == 1
+    assert cand_body["items"][0]["full_name"] == "Ankush Naik"
+    cand_outside = api_client.get(f"/api/v1/cadres?booth_id={other_b['id']}")
+    assert cand_outside.status_code == 200
+    assert cand_outside.json()["total"] == 0
+    cand_csv = api_client.get("/api/v1/cadres/export.csv")
+    assert cand_csv.status_code == 200
+    assert "Ankush Naik" in cand_csv.text
+    assert "Outside Scope Cadre" not in cand_csv.text
+    api_client.post("/api/v1/auth/logout", headers={"X-CSRF-Token": c_csrf})
 
     # FIELD_WORKER, COORDINATOR, AUDITOR must be strictly denied (403)
     for denied_email in (fw_email, coord_email, aud_email):

@@ -527,6 +527,7 @@ def test_booth_elector_endpoint_role_allowlist(api_client: TestClient, db_sessio
     world = _seed_voter_search_world(db_session)
     constituency = world["constituency"]
     booth = world["booth"]
+    other_booth = world["other_booth"]
     admin = world["admin"]
     researcher = _mk_user(
         db_session, ROLE_RESEARCHER, constituency=constituency, booth=booth, prefix="res"
@@ -556,7 +557,7 @@ def test_booth_elector_endpoint_role_allowlist(api_client: TestClient, db_sessio
         assert res.json()["total"] == 2
 
     # Geospatial map read roles keep existing policy: Field Worker is not a map role.
-    for user in (admin, researcher, coordinator):
+    for user in (admin, researcher, coordinator, candidate):
         _login(api_client, user.email)
         geo_allowed = api_client.get(
             f"/api/v1/geospatial/booths/{booth.id}/voters", params={"q": "Sebastiao"}
@@ -571,11 +572,21 @@ def test_booth_elector_endpoint_role_allowlist(api_client: TestClient, db_sessio
         == 403
     )
 
-    # Candidate and Auditor are explicitly rejected from individual voter identities.
-    for user in (candidate, auditor):
-        _login(api_client, user.email)
-        assert api_client.get(f"/api/v1/booths/{booth.id}/electors").status_code == 403
-        assert api_client.get(f"/api/v1/geospatial/booths/{booth.id}/voters").status_code == 403
+    # Candidate can read the scoped geospatial voter roster but is denied the
+    # field-operational elector roster; booth-only scope also rejects sibling booths.
+    _login(api_client, candidate.email)
+    assert api_client.get(f"/api/v1/booths/{booth.id}/electors").status_code == 403
+    assert (
+        api_client.get(
+            f"/api/v1/geospatial/booths/{other_booth.id}/voters", params={"q": "Sebastiao"}
+        ).status_code
+        == 403
+    )
+
+    # Auditor is explicitly rejected from individual voter identities.
+    _login(api_client, auditor.email)
+    assert api_client.get(f"/api/v1/booths/{booth.id}/electors").status_code == 403
+    assert api_client.get(f"/api/v1/geospatial/booths/{booth.id}/voters").status_code == 403
 
     # Geospatial voter search also uses the shared normalization.
     _login(api_client, admin.email)

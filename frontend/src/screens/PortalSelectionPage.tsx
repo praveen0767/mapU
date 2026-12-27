@@ -46,7 +46,7 @@ export function PortalSelectionPage() {
       key: 'candidate',
       to: '/login?portal=candidate',
       title: 'Candidate Portal',
-      desc: 'Restricted executive read-only workspace featuring Geospatial aggregate coverage and published Research Summaries.',
+      desc: 'Restricted read-only workspace with colour-graded geospatial map, booth voter lists and analysis, party cadre directory, and published Research Summaries.',
       badge: t('portal.statusActive'),
       icon: ShieldCheck,
     },
@@ -111,9 +111,6 @@ export function PortalSelectionPage() {
           </div>
 
           <div className="flex items-center gap-2.5 shrink-0">
-            <span className="hidden md:inline-flex items-center px-2.5 py-1 rounded-md bg-white/[0.08] border border-mapu-gold/30 text-mapu-gold text-[11px] font-medium">
-              {t('app.syntheticBanner')}
-            </span>
             <div className="inline-flex items-center gap-1.5 h-8 rounded-md border border-white/15 bg-white/[0.08] px-2">
               <Globe className="w-3.5 h-3.5 text-mapu-gold shrink-0" />
               <select

@@ -189,12 +189,12 @@ def update_booth(
     return BoothOut.model_validate(booth)
 
 
-def _require_admin_or_researcher(auth: AuthContext) -> None:
+def _require_cadre_directory_access(auth: AuthContext) -> None:
     if not (auth.roles & {ROLE_ADMIN, ROLE_RESEARCHER, ROLE_CANDIDATE}):
         raise AppError(
             403,
             "CADRE_ACCESS_DENIED",
-            "Cadre directory is restricted to Administrators, Political Researchers, and Candidates.",
+            "Cadre directory is restricted to Administrators, Political Researchers, and Candidate accounts.",
         )
 
 
@@ -280,7 +280,7 @@ def list_cadres(
     auth: AuthContext = Depends(get_current_auth),
     db: Session = Depends(get_db),
 ) -> CadreDirectoryOut:
-    _require_admin_or_researcher(auth)
+    _require_cadre_directory_access(auth)
     filtered, villages, booths_meta = _query_cadres(
         db, auth=auth, q=q, village=village, booth_id=booth_id
     )
@@ -303,7 +303,7 @@ def export_cadres_csv(
     auth: AuthContext = Depends(get_current_auth),
     db: Session = Depends(get_db),
 ) -> StreamingResponse:
-    _require_admin_or_researcher(auth)
+    _require_cadre_directory_access(auth)
     filtered, _, _ = _query_cadres(db, auth=auth, q=q, village=village, booth_id=booth_id)
 
     def _safe(v: object) -> str:

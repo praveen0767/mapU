@@ -13,6 +13,8 @@ interface GeospatialLayerControlProps {
   onToggleLayer: (layerId: keyof LayerVisibilityState) => void;
   markerMode: ActiveMarkerMode;
   onChangeMarkerMode: (mode: ActiveMarkerMode) => void;
+  markerSectionTitle?: string;
+  markerSectionHint?: string;
 }
 
 const MODE_OPTIONS: Array<{ id: ActiveMarkerMode; label: string }> = [
@@ -29,14 +31,19 @@ export function GeospatialLayerControl({
   onToggleLayer,
   markerMode,
   onChangeMarkerMode,
+  markerSectionTitle = 'Marker Analytical Mode',
+  markerSectionHint,
 }: GeospatialLayerControlProps) {
   return (
     <div className="space-y-3">
       <div className="space-y-1.5">
         <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-mapu-muted">
           <Layers className="w-3.5 h-3.5 text-mapu-navy" />
-          <span>Marker Analytical Mode</span>
+          <span>{markerSectionTitle}</span>
         </div>
+        {markerSectionHint && (
+          <p className="text-[10px] text-mapu-muted leading-snug">{markerSectionHint}</p>
+        )}
         <div className="grid grid-cols-3 gap-1">
           {MODE_OPTIONS.map((opt) => (
             <button

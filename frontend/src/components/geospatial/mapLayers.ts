@@ -322,3 +322,31 @@ export function operationalStateColor(state: string): string {
       return '#0B1F49';
   }
 }
+
+/**
+ * Resolves the same marker colour used by MapLibre for a booth in the active
+ * analytical/colour-grading mode, for use in lists and legends.
+ */
+export function getBoothMarkerColor(
+  mode: ActiveMarkerMode,
+  booth: BoothGeospatialOut,
+  operational: BoothOperationalMapItemOut | undefined
+): string {
+  if (mode === 'quality') {
+    return booth.within_constituency_boundary === false ? '#DC2626' : '#059669';
+  }
+  if (mode === 'visit_1' || mode === 'visit_2' || mode === 'overall') {
+    const pct =
+      mode === 'visit_1'
+        ? operational?.visit_1_pct
+        : mode === 'visit_2'
+          ? operational?.visit_2_pct
+          : operational?.overall_completion_pct;
+    if (pct === null || pct === undefined || pct < 0) return '#0B1F49';
+    if (pct >= 75) return '#059669';
+    if (pct >= 25) return '#2563EB';
+    if (pct > 0) return '#D97706';
+    return '#64748B';
+  }
+  return operationalStateColor(operational?.operational_state || 'no_operational_data');
+}

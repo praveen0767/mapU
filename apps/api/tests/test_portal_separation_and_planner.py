@@ -89,6 +89,21 @@ def test_candidate_portal_rbacs_and_research_summary_workflow(
     candidate, cand_pwd = _mk_user(
         db_session, role=ROLE_CANDIDATE, constituency_id=const.id, prefix="cand"
     )
+    outside_const = Constituency(
+        code=f"AC-OUT-{uuid4().hex[:4].upper()}",
+        name="Outside Scope Constituency",
+        status="active",
+    )
+    db_session.add(outside_const)
+    db_session.flush()
+    outside_booth = Booth(
+        constituency_id=outside_const.id,
+        code=f"B-OUT-{uuid4().hex[:4].upper()}",
+        display_name="Outside Scope Booth",
+        status="active",
+    )
+    db_session.add(outside_booth)
+    db_session.flush()
 
     # 1. Researcher creates draft & submits for review
     res_headers = _login(api_client, researcher.email, res_pwd)
@@ -117,18 +132,54 @@ def test_candidate_portal_rbacs_and_research_summary_workflow(
     assert pub_list.status_code == 200
     assert all(item["id"] != summary_id for item in pub_list.json())
 
-    # Candidate cannot access admin/cadre/assignments/booth voters/GAPPA
+    # Candidate is denied admin, assignment, GAPPA, report, and raw survey endpoints
     assert api_client.get("/api/v1/users").status_code == 403
-    assert api_client.get("/api/v1/cadres").status_code == 403
     assert api_client.get("/api/v1/assignments/daily").status_code == 403
-    assert api_client.get(f"/api/v1/geospatial/booths/{booth.id}/voters").status_code == 403
     assert api_client.get("/api/v1/gappa/status").status_code == 403
+    assert api_client.get("/api/v1/reports/drive-status").status_code == 403
+    assert api_client.get("/api/v1/reports/preview").status_code == 403
+    assert api_client.get(f"/api/v1/reports/booths/{booth.id}/family-surveys").status_code == 403
+    assert api_client.get("/api/v1/reports/family-surveys/export").status_code == 403
+    assert api_client.get("/api/v1/reports/daily-survey-export").status_code == 403
+    assert api_client.get("/api/v1/me/family-surveys").status_code == 403
+    assert api_client.get("/api/v1/me/submissions").status_code == 403
+    assert api_client.get("/api/v1/visits/00000000-0000-0000-0000-000000000000").status_code == 403
 
-    # Candidate CAN access geospatial aggregate geometry & booths (with voter_summary omitted)
+    # Candidate CAN access geospatial booths (including voter summary), colour-grading
+    # aggregates, the scoped booth voter roster, and the scoped cadre directory
     geo_booths = api_client.get(f"/api/v1/geospatial/constituencies/{const.id}/booths")
     assert geo_booths.status_code == 200
-    for b in geo_booths.json()["booths"]:
-        assert b["voter_summary"] is None
+    geo_body = geo_booths.json()
+    assert len(geo_body["booths"]) >= 1
+    for b in geo_body["booths"]:
+        assert b["voter_summary"] is not None
+    assert (
+        api_client.get(f"/api/v1/geospatial/constituencies/{const.id}/operational").status_code
+        == 200
+    )
+    assert (
+        api_client.get(f"/api/v1/geospatial/constituencies/{const.id}/quality").status_code == 200
+    )
+    assert api_client.get(f"/api/v1/geospatial/constituencies/{const.id}/layers").status_code == 200
+    voters = api_client.get(f"/api/v1/geospatial/booths/{booth.id}/voters", params={"limit": 5})
+    assert voters.status_code == 200, voters.text
+    voters_body = voters.json()
+    assert voters_body["booth_id"] == str(booth.id)
+    assert {"total", "male_count", "female_count", "items"} <= set(voters_body)
+    cadres = api_client.get("/api/v1/cadres")
+    assert cadres.status_code == 200, cadres.text
+    cadres_body = cadres.json()
+    assert {"total", "items", "villages", "booths"} <= set(cadres_body)
+    for item in cadres_body["items"]:
+        assert item["constituency_id"] == str(const.id)
+    assert api_client.get("/api/v1/cadres/export.csv").status_code == 200
+
+    # Candidate is denied out-of-scope constituency/booth data
+    assert (
+        api_client.get(f"/api/v1/geospatial/constituencies/{outside_const.id}/booths").status_code
+        == 403
+    )
+    assert api_client.get(f"/api/v1/geospatial/booths/{outside_booth.id}/voters").status_code == 403
 
     # 2. Researcher submits for review; Company Admin approves & publishes
     res_headers = _login(api_client, researcher.email, res_pwd)

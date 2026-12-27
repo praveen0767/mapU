@@ -59,10 +59,10 @@ _read_deps = [
     ),
 ]
 
-# Individual voter identities must not be exposed to Candidate or Auditor roles.
+# Candidate Portal includes the scoped booth voter roster; Auditor remains denied.
 _voter_read_deps = [
     Depends(require_permission(PERM_GEOGRAPHY_READ)),
-    Depends(require_any_role(ROLE_ADMIN, ROLE_RESEARCHER, ROLE_COORDINATOR)),
+    Depends(require_any_role(ROLE_ADMIN, ROLE_RESEARCHER, ROLE_CANDIDATE, ROLE_COORDINATOR)),
 ]
 
 
@@ -130,13 +130,9 @@ def constituency_booths(
     db: Session = Depends(get_db),
 ) -> ConstituencyBoothsGeospatialOut:
     constituency, scoped_booths = _resolve_authorized_constituency(db, auth, constituency_id)
-    res = get_constituency_booths_geospatial(
+    return get_constituency_booths_geospatial(
         db, constituency=constituency, scoped_booth_ids=scoped_booths
     )
-    if _is_candidate_only(auth):
-        for b in res.booths:
-            b.voter_summary = None
-    return res
 
 
 @router.get(
