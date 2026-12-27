@@ -183,3 +183,94 @@ Index(
     unique=True,
     postgresql_where=text("idempotency_key IS NOT NULL"),
 )
+
+
+class SurveyPhase(Base):
+    """Multi-booth, multi-day fieldwork phase grouping booths and assigned surveyors."""
+
+    __tablename__ = "survey_phases"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('draft', 'active', 'paused', 'completed', 'cancelled')",
+            name="ck_survey_phases_status",
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    code: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    name: Mapped[str] = mapped_column(String(200))
+    description: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    constituency_id: Mapped[UUID] = mapped_column(
+        ForeignKey("constituencies.id", ondelete="RESTRICT"), index=True
+    )
+    status: Mapped[str] = mapped_column(String(24), default="draft", index=True)
+    planned_start_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    target_completion_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    activated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    completion_reason: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    created_by: Mapped[UUID] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
+    updated_by: Mapped[UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="RESTRICT"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, onupdate=utc_now
+    )
+
+
+class SurveyPhaseBooth(Base):
+    """Many-to-many link assigning booths to a SurveyPhase with independent completion."""
+
+    __tablename__ = "survey_phase_booths"
+    __table_args__ = (
+        UniqueConstraint("phase_id", "booth_id", name="uq_survey_phase_booths_phase_booth"),
+        CheckConstraint(
+            "status IN ('pending', 'in_progress', 'completed')",
+            name="ck_survey_phase_booths_status",
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    phase_id: Mapped[UUID] = mapped_column(
+        ForeignKey("survey_phases.id", ondelete="CASCADE"), index=True
+    )
+    booth_id: Mapped[UUID] = mapped_column(ForeignKey("booths.id", ondelete="RESTRICT"), index=True)
+    status: Mapped[str] = mapped_column(String(24), default="pending")
+    added_by: Mapped[UUID] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
+    added_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    completed_by: Mapped[UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="RESTRICT"), nullable=True
+    )
+    completion_reason: Mapped[str | None] = mapped_column(String(500), nullable=True)
+
+
+class SurveyPhaseSurveyor(Base):
+    """Many-to-many membership granting a FIELD_WORKER access to all booths in an active phase."""
+
+    __tablename__ = "survey_phase_surveyors"
+    __table_args__ = (
+        UniqueConstraint(
+            "phase_id", "field_worker_id", name="uq_survey_phase_surveyors_phase_worker"
+        ),
+        CheckConstraint(
+            "status IN ('active', 'removed')",
+            name="ck_survey_phase_surveyors_status",
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    phase_id: Mapped[UUID] = mapped_column(
+        ForeignKey("survey_phases.id", ondelete="CASCADE"), index=True
+    )
+    field_worker_id: Mapped[UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="RESTRICT"), index=True
+    )
+    status: Mapped[str] = mapped_column(String(24), default="active")
+    assigned_by: Mapped[UUID] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
+    assigned_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    removed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    removed_by: Mapped[UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="RESTRICT"), nullable=True
+    )

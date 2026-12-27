@@ -25,6 +25,27 @@ from mapu_api.modules.access_control.policy import (
     ROLE_RESEARCHER,
 )
 from mapu_api.modules.assignments.models import Assignment, HouseholdReference
+from mapu_api.modules.assignments.phases_schemas import (
+    SurveyPhaseActionRequest,
+    SurveyPhaseBoothsAddRequest,
+    SurveyPhaseCreateRequest,
+    SurveyPhaseDetailOut,
+    SurveyPhaseSummaryOut,
+    SurveyPhaseSurveyorsAddRequest,
+)
+from mapu_api.modules.assignments.phases_service import (
+    add_phase_booths,
+    add_phase_surveyors,
+    complete_phase_booth,
+    create_phase,
+    get_phase_detail,
+    get_surveyor_phase_detail,
+    list_phases,
+    list_surveyor_active_phases,
+    remove_phase_booth,
+    remove_phase_surveyor,
+    transition_phase_status,
+)
 from mapu_api.modules.assignments.planner_schemas import (
     DailyAssignmentCreateRequest,
     DailyAssignmentOut,
@@ -604,3 +625,229 @@ def start_my_daily_assignment(
         request_id=get_request_id(request),
     )
     return AssignmentOut(**asg)
+
+
+# --- Phase-Based Fieldwork Management ---
+
+
+@router.post("/phases", response_model=SurveyPhaseDetailOut, status_code=201)
+def create_survey_phase(
+    payload: SurveyPhaseCreateRequest,
+    request: Request,
+    auth: AuthContext = Depends(require_permission(PERM_ASSIGNMENTS_MANAGE)),
+    db: Session = Depends(get_db),
+) -> SurveyPhaseDetailOut:
+    return create_phase(
+        db,
+        actor_user_id=auth.user.id,
+        payload=payload,
+        request_id=get_request_id(request),
+    )
+
+
+@router.get("/phases", response_model=list[SurveyPhaseSummaryOut])
+def get_survey_phases(
+    constituency_id: UUID | None = Query(default=None),
+    auth: AuthContext = Depends(require_permission(PERM_ASSIGNMENTS_MANAGE)),
+    db: Session = Depends(get_db),
+) -> list[SurveyPhaseSummaryOut]:
+    return list_phases(db, constituency_id=constituency_id)
+
+
+@router.get("/phases/{phase_id}", response_model=SurveyPhaseDetailOut)
+def get_survey_phase(
+    phase_id: UUID,
+    auth: AuthContext = Depends(require_permission(PERM_ASSIGNMENTS_MANAGE)),
+    db: Session = Depends(get_db),
+) -> SurveyPhaseDetailOut:
+    return get_phase_detail(db, phase_id=phase_id)
+
+
+@router.post("/phases/{phase_id}/activate", response_model=SurveyPhaseDetailOut)
+def activate_survey_phase(
+    phase_id: UUID,
+    request: Request,
+    auth: AuthContext = Depends(require_permission(PERM_ASSIGNMENTS_MANAGE)),
+    db: Session = Depends(get_db),
+) -> SurveyPhaseDetailOut:
+    return transition_phase_status(
+        db,
+        actor_user_id=auth.user.id,
+        phase_id=phase_id,
+        target_status="active",
+        request_id=get_request_id(request),
+    )
+
+
+@router.post("/phases/{phase_id}/pause", response_model=SurveyPhaseDetailOut)
+def pause_survey_phase(
+    phase_id: UUID,
+    request: Request,
+    auth: AuthContext = Depends(require_permission(PERM_ASSIGNMENTS_MANAGE)),
+    db: Session = Depends(get_db),
+) -> SurveyPhaseDetailOut:
+    return transition_phase_status(
+        db,
+        actor_user_id=auth.user.id,
+        phase_id=phase_id,
+        target_status="paused",
+        request_id=get_request_id(request),
+    )
+
+
+@router.post("/phases/{phase_id}/resume", response_model=SurveyPhaseDetailOut)
+def resume_survey_phase(
+    phase_id: UUID,
+    request: Request,
+    auth: AuthContext = Depends(require_permission(PERM_ASSIGNMENTS_MANAGE)),
+    db: Session = Depends(get_db),
+) -> SurveyPhaseDetailOut:
+    return transition_phase_status(
+        db,
+        actor_user_id=auth.user.id,
+        phase_id=phase_id,
+        target_status="active",
+        request_id=get_request_id(request),
+    )
+
+
+@router.post("/phases/{phase_id}/complete", response_model=SurveyPhaseDetailOut)
+def complete_survey_phase(
+    phase_id: UUID,
+    request: Request,
+    payload: SurveyPhaseActionRequest = SurveyPhaseActionRequest(),
+    auth: AuthContext = Depends(require_permission(PERM_ASSIGNMENTS_MANAGE)),
+    db: Session = Depends(get_db),
+) -> SurveyPhaseDetailOut:
+    return transition_phase_status(
+        db,
+        actor_user_id=auth.user.id,
+        phase_id=phase_id,
+        target_status="completed",
+        reason=payload.reason,
+        request_id=get_request_id(request),
+    )
+
+
+@router.post("/phases/{phase_id}/cancel", response_model=SurveyPhaseDetailOut)
+def cancel_survey_phase(
+    phase_id: UUID,
+    request: Request,
+    payload: SurveyPhaseActionRequest = SurveyPhaseActionRequest(),
+    auth: AuthContext = Depends(require_permission(PERM_ASSIGNMENTS_MANAGE)),
+    db: Session = Depends(get_db),
+) -> SurveyPhaseDetailOut:
+    return transition_phase_status(
+        db,
+        actor_user_id=auth.user.id,
+        phase_id=phase_id,
+        target_status="cancelled",
+        reason=payload.reason,
+        request_id=get_request_id(request),
+    )
+
+
+@router.post("/phases/{phase_id}/booths", response_model=SurveyPhaseDetailOut)
+def add_survey_phase_booths(
+    phase_id: UUID,
+    payload: SurveyPhaseBoothsAddRequest,
+    request: Request,
+    auth: AuthContext = Depends(require_permission(PERM_ASSIGNMENTS_MANAGE)),
+    db: Session = Depends(get_db),
+) -> SurveyPhaseDetailOut:
+    return add_phase_booths(
+        db,
+        actor_user_id=auth.user.id,
+        phase_id=phase_id,
+        booth_ids=payload.booth_ids,
+        request_id=get_request_id(request),
+    )
+
+
+@router.delete("/phases/{phase_id}/booths/{booth_id}", response_model=SurveyPhaseDetailOut)
+def remove_survey_phase_booth(
+    phase_id: UUID,
+    booth_id: UUID,
+    request: Request,
+    auth: AuthContext = Depends(require_permission(PERM_ASSIGNMENTS_MANAGE)),
+    db: Session = Depends(get_db),
+) -> SurveyPhaseDetailOut:
+    return remove_phase_booth(
+        db,
+        actor_user_id=auth.user.id,
+        phase_id=phase_id,
+        booth_id=booth_id,
+        request_id=get_request_id(request),
+    )
+
+
+@router.post("/phases/{phase_id}/booths/{booth_id}/complete", response_model=SurveyPhaseDetailOut)
+def finalize_survey_phase_booth(
+    phase_id: UUID,
+    booth_id: UUID,
+    request: Request,
+    payload: SurveyPhaseActionRequest = SurveyPhaseActionRequest(),
+    auth: AuthContext = Depends(require_permission(PERM_ASSIGNMENTS_MANAGE)),
+    db: Session = Depends(get_db),
+) -> SurveyPhaseDetailOut:
+    return complete_phase_booth(
+        db,
+        actor_user_id=auth.user.id,
+        phase_id=phase_id,
+        booth_id=booth_id,
+        reason=payload.reason,
+        request_id=get_request_id(request),
+    )
+
+
+@router.post("/phases/{phase_id}/surveyors", response_model=SurveyPhaseDetailOut)
+def add_survey_phase_surveyors(
+    phase_id: UUID,
+    payload: SurveyPhaseSurveyorsAddRequest,
+    request: Request,
+    auth: AuthContext = Depends(require_permission(PERM_ASSIGNMENTS_MANAGE)),
+    db: Session = Depends(get_db),
+) -> SurveyPhaseDetailOut:
+    return add_phase_surveyors(
+        db,
+        actor_user_id=auth.user.id,
+        phase_id=phase_id,
+        field_worker_ids=payload.field_worker_ids,
+        request_id=get_request_id(request),
+    )
+
+
+@router.delete(
+    "/phases/{phase_id}/surveyors/{field_worker_id}", response_model=SurveyPhaseDetailOut
+)
+def remove_survey_phase_surveyor(
+    phase_id: UUID,
+    field_worker_id: UUID,
+    request: Request,
+    auth: AuthContext = Depends(require_permission(PERM_ASSIGNMENTS_MANAGE)),
+    db: Session = Depends(get_db),
+) -> SurveyPhaseDetailOut:
+    return remove_phase_surveyor(
+        db,
+        actor_user_id=auth.user.id,
+        phase_id=phase_id,
+        field_worker_id=field_worker_id,
+        request_id=get_request_id(request),
+    )
+
+
+@router.get("/me/phases", response_model=list[SurveyPhaseDetailOut])
+def get_my_active_phases(
+    auth: AuthContext = Depends(require_permission(PERM_ASSIGNMENTS_READ_OWN)),
+    db: Session = Depends(get_db),
+) -> list[SurveyPhaseDetailOut]:
+    return list_surveyor_active_phases(db, field_worker_id=auth.user.id)
+
+
+@router.get("/me/phases/{phase_id}", response_model=SurveyPhaseDetailOut)
+def get_my_active_phase(
+    phase_id: UUID,
+    auth: AuthContext = Depends(require_permission(PERM_ASSIGNMENTS_READ_OWN)),
+    db: Session = Depends(get_db),
+) -> SurveyPhaseDetailOut:
+    return get_surveyor_phase_detail(db, field_worker_id=auth.user.id, phase_id=phase_id)

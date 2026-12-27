@@ -16,7 +16,7 @@ from mapu_api.modules.access_control.policy import PERMISSION_DESCRIPTIONS, ROLE
 API_DIR = Path(__file__).resolve().parents[1]
 HEAD_REVISION = "f2a3b4c5d6e7"
 REPAIR_REVISION = "a1b2c3d4e5f6"
-HEAD_REVISION = "d6e7f8a9b0c1"
+HEAD_REVISION = "e7f8a9b0c1d2"
 CANONICAL_ROLES = tuple(sorted(ROLE_PERMISSIONS))
 
 

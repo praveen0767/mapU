@@ -1598,3 +1598,61 @@ export interface FamilySurveySummary {
   last_saved_at: string;
   submitted_at: string | null;
 }
+
+export type SurveyPhaseStatus = 'draft' | 'active' | 'paused' | 'completed' | 'cancelled';
+
+export interface PhaseBoothProgress {
+  booth_id: string;
+  booth_code: string;
+  booth_name: string;
+  booth_short: string;
+  status: 'pending' | 'in_progress' | 'completed';
+  total_electors: number;
+  completed_unique_voters: number;
+  family_submissions: number;
+  pending_voters: number;
+  coverage_pct: number;
+  last_activity_at: string | null;
+  completed_at: string | null;
+  completion_reason: string | null;
+}
+
+export interface PhaseSurveyorMember {
+  field_worker_id: string;
+  display_name: string;
+  username: string | null;
+  status: 'active' | 'removed';
+  assigned_at: string;
+  removed_at: string | null;
+}
+
+export interface SurveyPhaseSummary {
+  id: string;
+  code: string;
+  name: string;
+  description: string | null;
+  constituency_id: string;
+  constituency_code: string;
+  constituency_name: string;
+  status: SurveyPhaseStatus;
+  planned_start_date: string | null;
+  target_completion_date: string | null;
+  activated_at: string | null;
+  completed_at: string | null;
+  total_booths: number;
+  completed_booths: number;
+  pending_booths: number;
+  active_surveyor_count: number;
+  total_electors: number;
+  completed_unique_voters: number;
+  coverage_pct: number;
+  booth_codes: string[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SurveyPhaseDetail extends SurveyPhaseSummary {
+  completion_reason: string | null;
+  booths: PhaseBoothProgress[];
+  surveyors: PhaseSurveyorMember[];
+}

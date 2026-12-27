@@ -7,7 +7,11 @@ from sqlalchemy.orm import Session
 
 from mapu_api.core.errors import AppError
 from mapu_api.modules.access_control.policy import ROLE_FIELD_WORKER
-from mapu_api.modules.assignments.models import BoothDailyAssignment
+from mapu_api.modules.assignments.models import (
+    SurveyPhase,
+    SurveyPhaseBooth,
+    SurveyPhaseSurveyor,
+)
 from mapu_api.modules.identity.dependencies import AuthContext, get_current_auth
 from mapu_api.modules.organisation.models import Booth
 
@@ -49,17 +53,22 @@ def get_authorized_booth_ids(db: Session, auth: AuthContext) -> set[UUID]:
     if constituency_wide:
         rows = db.scalars(select(Booth.id).where(Booth.constituency_id.in_(constituency_wide)))
         authorized.update(rows)
-    # An administrator's active daily booth assignment is itself a scoped grant for
-    # that surveyor. Requiring a second UserGeographicScope row made assigned booths
-    # visible on My Day but rejected when starting the survey or recording consent.
+    # Operational field-survey authorization comes from active SurveyPhase memberships
+    # (SurveyPhaseSurveyor.status == 'active' AND SurveyPhase.status == 'active'),
+    # unioned with any valid permanent UserGeographicScope grants above.
+    # Historical BoothDailyAssignment rows remain for audit/history only.
     if ROLE_FIELD_WORKER in auth.roles:
-        assigned_booths = db.scalars(
-            select(BoothDailyAssignment.booth_id).where(
-                BoothDailyAssignment.field_worker_id == auth.user.id,
-                BoothDailyAssignment.status != "cancelled",
+        phase_booths = db.scalars(
+            select(SurveyPhaseBooth.booth_id)
+            .join(SurveyPhase, SurveyPhase.id == SurveyPhaseBooth.phase_id)
+            .join(SurveyPhaseSurveyor, SurveyPhaseSurveyor.phase_id == SurveyPhase.id)
+            .where(
+                SurveyPhaseSurveyor.field_worker_id == auth.user.id,
+                SurveyPhaseSurveyor.status == "active",
+                SurveyPhase.status == "active",
             )
         )
-        authorized.update(assigned_booths)
+        authorized.update(phase_booths)
     return authorized
 
 

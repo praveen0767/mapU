@@ -17,6 +17,10 @@ class Settings(BaseSettings):
     cookie_secure: bool | None = None
     cookie_samesite: Literal["lax", "strict", "none"] = "lax"
 
+    # Runtime limits can be tightened for small single-host production deployments.
+    api_thread_tokens: int = 40
+    api_limit_concurrency: int = 1000
+    argon2_max_concurrent: int = 4
     # Maximum concurrent XLSX report exports (reports router uses a non-blocking semaphore).
     report_export_max_concurrent: int = Field(default=4, ge=1)
 
@@ -32,6 +36,7 @@ class Settings(BaseSettings):
 
     # Private local directory for optional issue photo evidence (never publicly served).
     evidence_storage_dir: str = "data/private_evidence"
+    evidence_uploads_enabled: bool = True
 
     @property
     def is_cookie_secure(self) -> bool:

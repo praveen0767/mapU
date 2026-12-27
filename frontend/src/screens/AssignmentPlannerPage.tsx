@@ -1,512 +1,542 @@
 'use client';
 
 import React, { useCallback, useEffect, useState } from 'react';
-import { Calendar, CheckCircle2, Edit3, Plus, RefreshCw, Users, XCircle } from 'lucide-react';
+import {
+  CheckCircle2,
+  Layers,
+  PauseCircle,
+  PlayCircle,
+  Plus,
+  RefreshCw,
+  Users,
+  XCircle,
+} from 'lucide-react';
 import { apiRequest, ApiError } from '../api/client';
 import {
   Button,
-  ConfirmDialog,
   EmptyStatePanel,
   ErrorStatePanel,
   MetricStrip,
   PageHeader,
   SectionCard,
-  SlideOverDrawer,
   StatusPill,
   TableSkeleton,
 } from '../components/ui/EnterprisePrimitives';
-import type { Booth, DailyAssignment, DailyPlannerView } from '../types';
+import type {
+  Booth,
+  Constituency,
+  SurveyPhaseDetail,
+  SurveyPhaseStatus,
+  SurveyPhaseSummary,
+} from '../types';
 
-function tomorrowIstDateString(): string {
-  const now = new Date();
-  const istMs = now.getTime() + 5.5 * 60 * 60 * 1000 + 24 * 60 * 60 * 1000;
-  return new Date(istMs).toISOString().slice(0, 10);
-}
-
-const STATUS_TONE: Record<
-  DailyAssignment['status'],
-  'navy' | 'info' | 'gold' | 'emerald' | 'red'
-> = {
-  assigned: 'navy',
-  accepted: 'info',
-  in_progress: 'gold',
-  completed: 'emerald',
+const PHASE_TONE: Record<SurveyPhaseStatus, 'navy' | 'info' | 'gold' | 'emerald' | 'red'> = {
+  draft: 'navy',
+  active: 'emerald',
+  paused: 'gold',
+  completed: 'info',
   cancelled: 'red',
 };
 
 export function AssignmentPlannerPage() {
-  const [selectedDate, setSelectedDate] = useState<string>(tomorrowIstDateString);
-  const [planner, setPlanner] = useState<DailyPlannerView | null>(null);
-  const [allBooths, setAllBooths] = useState<Booth[]>([]);
-  const [allWorkers, setAllWorkers] = useState<
-    Array<{ id: string; display_name: string; email: string }>
+  const [phases, setPhases] = useState<SurveyPhaseSummary[]>([]);
+  const [selectedPhase, setSelectedPhase] = useState<SurveyPhaseDetail | null>(null);
+  const [constituencies, setConstituencies] = useState<Constituency[]>([]);
+  const [booths, setBooths] = useState<Booth[]>([]);
+  const [workers, setWorkers] = useState<
+    Array<{ id: string; display_name: string; email?: string; username?: string | null }>
   >([]);
 
-  const [boothId, setBoothId] = useState('');
-  const [workerId, setWorkerId] = useState('');
-  const [instruction, setInstruction] = useState('');
-
-  const [editing, setEditing] = useState<DailyAssignment | null>(null);
-  const [editWorkerId, setEditWorkerId] = useState('');
-  const [editDate, setEditDate] = useState('');
-  const [editInstruction, setEditInstruction] = useState('');
-
-  const [cancelling, setCancelling] = useState<DailyAssignment | null>(null);
-  const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  const loadPlanner = useCallback(async () => {
+  // Create Phase form
+  const [showCreate, setShowCreate] = useState(false);
+  const [code, setCode] = useState('');
+  const [name, setName] = useState('');
+  const [description, setDescription] = useState('');
+  const [constituencyId, setConstituencyId] = useState('');
+  const [plannedStart, setPlannedStart] = useState('');
+  const [targetCompletion, setTargetCompletion] = useState('');
+  const [selectedBoothIds, setSelectedBoothIds] = useState<string[]>([]);
+  const [selectedWorkerIds, setSelectedWorkerIds] = useState<string[]>([]);
+
+  const loadData = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const [pl, bList, wList] = await Promise.all([
-        apiRequest<DailyPlannerView>(`/assignments/daily?assignment_date=${selectedDate}`),
-        apiRequest<Booth[]>('/booths'),
-        apiRequest<Array<{ id: string; display_name: string; email: string }>>(
-          '/assignments/field-workers'
-        ),
+      const [phaseRows, constRows, boothRows, userRows] = await Promise.all([
+        apiRequest<SurveyPhaseSummary[]>('/phases'),
+        apiRequest<Constituency[]>('/constituencies'),
+        apiRequest<Booth[]>('/booths?limit=200').catch(() => []),
+        apiRequest<
+          Array<{
+            id: string;
+            display_name: string;
+            email?: string;
+            username?: string | null;
+            roles?: string[];
+            status?: string;
+          }>
+        >('/users?limit=200').catch(() => []),
       ]);
-      setPlanner(pl);
-      setAllBooths(bList.filter((b) => b.status === 'active'));
-      setAllWorkers(wList);
-      if (!boothId && bList.length > 0) setBoothId(bList[0].id);
-      if (!workerId && wList.length > 0) setWorkerId(wList[0].id);
+      setPhases(phaseRows);
+      setConstituencies(constRows);
+      if (constRows.length > 0 && !constituencyId) {
+        setConstituencyId(constRows[0].id);
+      }
+      setBooths(boothRows);
+      const fieldWorkers = userRows.filter(
+        (u) => (!u.status || u.status === 'active') && (!u.roles || u.roles.includes('FIELD_WORKER'))
+      );
+      setWorkers(fieldWorkers);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Unable to load Assignment Planner.');
+      setError(err instanceof ApiError ? err.message : 'Failed to load survey phases.');
     } finally {
       setLoading(false);
     }
-  }, [selectedDate, boothId, workerId]);
+  }, [constituencyId]);
 
   useEffect(() => {
-    loadPlanner();
-  }, [loadPlanner]);
+    void loadData();
+  }, [loadData]);
 
-  const handleCreate = async (e: React.FormEvent) => {
+  const openPhase = async (phaseId: string) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const detail = await apiRequest<SurveyPhaseDetail>(`/phases/${phaseId}`);
+      setSelectedPhase(detail);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to load phase detail.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCreatePhase = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!boothId || !workerId || busy) return;
+    if (!code.trim() || !name.trim() || !constituencyId) return;
     setBusy(true);
     setError(null);
     setNotice(null);
     try {
-      await apiRequest<DailyAssignment>('/assignments/daily', {
+      const created = await apiRequest<SurveyPhaseDetail>('/phases', {
         method: 'POST',
-        headers: { 'Idempotency-Key': crypto.randomUUID() },
         body: JSON.stringify({
-          assignment_date: selectedDate,
-          booth_id: boothId,
-          field_worker_id: workerId,
-          instruction: instruction.trim() || null,
+          code: code.trim(),
+          name: name.trim(),
+          description: description.trim() || null,
+          constituency_id: constituencyId,
+          planned_start_date: plannedStart || null,
+          target_completion_date: targetCompletion || null,
+          booth_ids: selectedBoothIds,
+          field_worker_ids: selectedWorkerIds,
         }),
       });
-      setInstruction('');
-      setNotice(`Booth assigned for ${selectedDate}.`);
-      await loadPlanner();
+      setNotice(`Phase ${created.code} created with ${created.total_booths} booths.`);
+      setShowCreate(false);
+      setCode('');
+      setName('');
+      setDescription('');
+      setSelectedBoothIds([]);
+      setSelectedWorkerIds([]);
+      setSelectedPhase(created);
+      await loadData();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Unable to create daily assignment.');
+      setError(err instanceof ApiError ? err.message : 'Failed to create phase.');
     } finally {
       setBusy(false);
     }
   };
 
-  const handleSaveEdit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!editing || busy) return;
+  const handlePhaseAction = async (
+    phaseId: string,
+    action: 'activate' | 'pause' | 'resume' | 'complete' | 'cancel'
+  ) => {
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const updated = await apiRequest<SurveyPhaseDetail>(`/phases/${phaseId}/${action}`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      setSelectedPhase(updated);
+      setNotice(`Phase ${updated.code} is now ${updated.status}.`);
+      await loadData();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : `Failed to ${action} phase.`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleFinalizeBooth = async (phaseId: string, boothId: string) => {
     setBusy(true);
     setError(null);
     try {
-      await apiRequest<DailyAssignment>(`/assignments/daily/${editing.id}`, {
-        method: 'PATCH',
-        body: JSON.stringify({
-          assignment_date: editDate,
-          field_worker_id: editWorkerId,
-          instruction: editInstruction.trim(),
-        }),
-      });
-      setEditing(null);
-      setNotice('Daily assignment updated and recorded in the audit log.');
-      await loadPlanner();
+      const updated = await apiRequest<SurveyPhaseDetail>(
+        `/phases/${phaseId}/booths/${boothId}/complete`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ reason: 'Finalized by administrator after coverage review.' }),
+        }
+      );
+      setSelectedPhase(updated);
+      setNotice('Booth marked completed.');
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Unable to update assignment.');
+      setError(err instanceof ApiError ? err.message : 'Failed to finalize booth.');
     } finally {
       setBusy(false);
     }
   };
 
-  const handleConfirmCancel = async () => {
-    if (!cancelling || busy) return;
-    setBusy(true);
-    setError(null);
-    try {
-      await apiRequest<DailyAssignment>(`/assignments/daily/${cancelling.id}/cancel`, {
-        method: 'POST',
-      });
-      setCancelling(null);
-      setNotice('Assignment cancelled and recorded in the audit log.');
-      await loadPlanner();
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Unable to cancel assignment.');
-    } finally {
-      setBusy(false);
-    }
+  const toggleBooth = (bid: string) => {
+    setSelectedBoothIds((prev) =>
+      prev.includes(bid) ? prev.filter((id) => id !== bid) : [...prev, bid]
+    );
   };
 
-  const activeCount = planner?.assignments.filter((a) => a.status !== 'cancelled').length ?? 0;
+  const toggleWorker = (wid: string) => {
+    setSelectedWorkerIds((prev) =>
+      prev.includes(wid) ? prev.filter((id) => id !== wid) : [...prev, wid]
+    );
+  };
+
+  const constituencyBooths = booths.filter(
+    (b) => !constituencyId || b.constituency_id === constituencyId
+  );
+
+  const activeCount = phases.filter((p) => p.status === 'active').length;
+  const totalPhaseBooths = phases.reduce((acc, p) => acc + p.total_booths, 0);
+  const completedPhaseVoters = phases.reduce((acc, p) => acc + p.completed_unique_voters, 0);
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-6">
       <PageHeader
-        eyebrow="Company Admin · Survey Operations"
-        title="Next-Day Booth Assignment Planner"
-        subtitle="Allocate polling stations to active field surveyors for tomorrow (Asia/Kolkata) or any upcoming fieldwork date. Operational instructions must never include personal data."
+        title="Survey Phase Management"
+        subtitle="Create multi-booth fieldwork phases and assign surveyors once across all booths in the phase. Historical daily assignments remain preserved for audit only."
         actions={
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="inline-flex items-center gap-1.5 bg-white border border-mapu-border rounded-md px-2.5 h-9">
-              <Calendar className="w-3.5 h-3.5 text-mapu-navy" />
-              <input
-                type="date"
-                aria-label="Fieldwork Date"
-                value={selectedDate}
-                onChange={(e) => setSelectedDate(e.target.value)}
-                className="text-xs font-mono font-semibold text-mapu-navy focus:outline-none"
-              />
-            </div>
-            <Button
-              variant="secondary"
-              onClick={() => setSelectedDate(tomorrowIstDateString())}
-            >
-              Tomorrow (IST)
-            </Button>
-            <Button
-              variant="primary"
-              loading={loading}
-              onClick={loadPlanner}
-              leftIcon={<RefreshCw className="w-3.5 h-3.5" />}
-            >
+          <div className="flex items-center gap-2">
+            <Button variant="secondary" onClick={() => void loadData()} disabled={loading}>
+              <RefreshCw className="w-4 h-4" />
               Refresh
+            </Button>
+            <Button variant="primary" onClick={() => setShowCreate((v) => !v)}>
+              <Plus className="w-4 h-4" />
+              Create Phase
             </Button>
           </div>
         }
       />
 
-      {error && <ErrorStatePanel message={error} onRetry={loadPlanner} />}
+      <MetricStrip
+        items={[
+          { label: 'Total Phases', value: phases.length },
+          { label: 'Active Phases', value: activeCount },
+          { label: 'Phase Booth Links', value: totalPhaseBooths },
+          { label: 'Submitted Unique Voters', value: completedPhaseVoters },
+        ]}
+      />
+
+      {error && <ErrorStatePanel message={error} onRetry={() => void loadData()} />}
       {notice && (
-        <div className="rounded-lg border border-mapu-success/30 bg-mapu-success-container px-4 py-2.5 text-xs font-semibold text-mapu-success flex items-center gap-2">
+        <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800 flex items-center gap-2">
           <CheckCircle2 className="w-4 h-4 shrink-0" />
           <span>{notice}</span>
         </div>
       )}
 
-      {planner && (
-        <MetricStrip
-          items={[
-            {
-              label: 'Selected Date (IST)',
-              value: planner.assignment_date,
-              subtext:
-                planner.assignment_date === planner.default_tomorrow_ist
-                  ? 'Tomorrow (Default)'
-                  : 'Custom date',
-              tone: 'navy',
-            },
-            {
-              label: 'Active Assignments',
-              value: String(activeCount),
-              subtext: `${planner.assignments.length} total incl. cancelled`,
-              tone: 'emerald',
-            },
-            {
-              label: 'Unassigned Booths',
-              value: String(planner.unassigned_booths.length),
-              subtext: `of ${planner.all_booths_count} active booths`,
-              tone: planner.unassigned_booths.length > 0 ? 'gold' : 'emerald',
-            },
-            {
-              label: 'Unassigned Surveyors',
-              value: String(planner.unassigned_surveyors.length),
-              subtext: `of ${planner.all_surveyors_count} active surveyors`,
-              tone: 'navy',
-            },
-          ]}
-        />
-      )}
-
-      <div className="grid grid-cols-1 xl:grid-cols-3 gap-5 items-start">
-        {/* Allocate Booth Form */}
-        <SectionCard
-          title="Allocate Booth to Surveyor"
-          subtitle="Duplicate active allocations for the same booth, surveyor, and date are blocked."
-        >
-          <form onSubmit={handleCreate} className="space-y-3.5 text-xs">
-            <div>
-              <label htmlFor="pl-booth" className="block font-semibold text-mapu-navy mb-1">
-                Booth
-              </label>
-              <select
-                id="pl-booth"
-                value={boothId}
-                onChange={(e) => setBoothId(e.target.value)}
-                required
-                className="mapu-select w-full"
-              >
-                {allBooths.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    {b.code} — {b.display_name}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label htmlFor="pl-worker" className="block font-semibold text-mapu-navy mb-1">
-                Assigned Surveyor
-              </label>
-              <select
-                id="pl-worker"
-                value={workerId}
-                onChange={(e) => setWorkerId(e.target.value)}
-                required
-                className="mapu-select w-full"
-              >
-                {allWorkers.map((w) => (
-                  <option key={w.id} value={w.id}>
-                    {w.display_name} ({w.email})
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label htmlFor="pl-inst" className="block font-semibold text-mapu-navy mb-1">
-                Operational Instruction (No PII)
-              </label>
-              <textarea
-                id="pl-inst"
-                rows={3}
-                maxLength={500}
-                value={instruction}
-                onChange={(e) => setInstruction(e.target.value)}
-                placeholder="e.g. Inspect water supply & drainage infrastructure around booth perimeter."
-                className="w-full rounded-md border border-mapu-border p-2.5 text-xs focus:border-mapu-navy focus:outline-none"
-              />
-            </div>
-
-            <Button
-              type="submit"
-              variant="primary"
-              loading={busy}
-              disabled={!boothId || !workerId}
-              leftIcon={<Plus className="w-3.5 h-3.5" />}
-              className="w-full"
-            >
-              Save Next-Day Assignment
-            </Button>
-          </form>
-        </SectionCard>
-
-        {/* Daily Assignments Table */}
-        <div className="xl:col-span-2 space-y-5">
-          <SectionCard
-            title={`Scheduled Assignments (${selectedDate})`}
-            subtitle="Edit or cancel scheduled work. Historical and completed records remain preserved."
-            noPadding
-          >
-            {loading && !planner ? (
-              <TableSkeleton rows={5} cols={5} />
-            ) : !planner || planner.assignments.length === 0 ? (
-              <div className="p-6">
-                <EmptyStatePanel
-                  title="No assignments scheduled for this date"
-                  description="Use the allocation form to assign polling stations to active field surveyors."
+      {showCreate && (
+        <SectionCard title="Create Fieldwork Phase">
+          <form onSubmit={(e) => void handleCreatePhase(e)} className="space-y-4">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">
+                  Phase Code
+                </label>
+                <input
+                  required
+                  value={code}
+                  onChange={(e) => setCode(e.target.value)}
+                  placeholder="PHASE-01"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
                 />
               </div>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse">
-                  <thead>
-                    <tr>
-                      <th className="mapu-table-th">Booth</th>
-                      <th className="mapu-table-th">Surveyor</th>
-                      <th className="mapu-table-th">Instruction</th>
-                      <th className="mapu-table-th">Status</th>
-                      <th className="mapu-table-th text-right">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-mapu-border">
-                    {planner.assignments.map((a) => (
-                      <tr key={a.id} className="hover:bg-mapu-canvas/50">
-                        <td className="mapu-table-td">
-                          <div className="font-mono text-xs font-bold text-mapu-navy">
-                            {a.booth_code}
-                          </div>
-                          <div className="text-[11px] text-mapu-muted truncate max-w-[200px]">
-                            {a.booth_short}
-                          </div>
-                        </td>
-                        <td className="mapu-table-td">
-                          <div className="text-xs font-semibold text-mapu-navy">
-                            {a.field_worker_name}
-                          </div>
-                          <div className="text-[11px] text-mapu-muted">{a.field_worker_email}</div>
-                        </td>
-                        <td className="mapu-table-td text-xs text-mapu-muted max-w-[220px]">
-                          <span className="line-clamp-2">{a.instruction || '—'}</span>
-                        </td>
-                        <td className="mapu-table-td">
-                          <StatusPill
-                            label={a.status.replace(/_/g, ' ')}
-                            tone={STATUS_TONE[a.status]}
-                          />
-                        </td>
-                        <td className="mapu-table-td text-right whitespace-nowrap">
-                          {a.status !== 'completed' && a.status !== 'cancelled' && (
-                            <div className="inline-flex items-center gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setEditing(a);
-                                  setEditDate(a.assignment_date);
-                                  setEditWorkerId(a.field_worker_id);
-                                  setEditInstruction(a.instruction || '');
-                                }}
-                                className="px-2 py-1 rounded border border-mapu-border bg-white text-[11px] font-semibold text-mapu-navy hover:bg-mapu-tint inline-flex items-center gap-1"
-                              >
-                                <Edit3 className="w-3 h-3" />
-                                <span>Edit</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setCancelling(a)}
-                                className="px-2 py-1 rounded border border-mapu-red/30 bg-white text-[11px] font-semibold text-mapu-red hover:bg-red-50 inline-flex items-center gap-1"
-                              >
-                                <XCircle className="w-3 h-3" />
-                                <span>Cancel</span>
-                              </button>
-                            </div>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">
+                  Phase Name
+                </label>
+                <input
+                  required
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="Mandrem Field Survey"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
               </div>
-            )}
-          </SectionCard>
-
-          {planner && (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <SectionCard
-                title={`Unassigned Booths (${planner.unassigned_booths.length})`}
-                subtitle={`Not yet scheduled for ${selectedDate}`}
-              >
-                <div className="max-h-52 overflow-y-auto space-y-1.5 text-xs">
-                  {planner.unassigned_booths.map((b) => (
-                    <div
-                      key={b.id}
-                      className="flex items-center justify-between gap-2 rounded border border-mapu-border px-2.5 py-1.5"
-                    >
-                      <span className="font-mono font-bold text-mapu-navy">{b.code}</span>
-                      <span className="text-mapu-muted truncate flex-1">{b.booth_short}</span>
-                    </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">
+                  Constituency
+                </label>
+                <select
+                  value={constituencyId}
+                  onChange={(e) => {
+                    setConstituencyId(e.target.value);
+                    setSelectedBoothIds([]);
+                  }}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                >
+                  {constituencies.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.code} — {c.name}
+                    </option>
                   ))}
-                </div>
-              </SectionCard>
-
-              <SectionCard
-                title={`Unassigned Surveyors (${planner.unassigned_surveyors.length})`}
-                subtitle="Active FIELD_WORKER accounts available"
-              >
-                <div className="max-h-52 overflow-y-auto space-y-1.5 text-xs">
-                  {planner.unassigned_surveyors.length === 0 ? (
-                    <p className="text-mapu-muted">All active surveyors are scheduled.</p>
-                  ) : (
-                    planner.unassigned_surveyors.map((w) => (
-                      <div
-                        key={w.id}
-                        className="flex items-center gap-2 rounded border border-mapu-border px-2.5 py-1.5"
-                      >
-                        <Users className="w-3.5 h-3.5 text-mapu-navy shrink-0" />
-                        <span className="font-semibold text-mapu-navy truncate">
-                          {w.display_name}
-                        </span>
-                      </div>
-                    ))
-                  )}
-                </div>
-              </SectionCard>
+                </select>
+              </div>
             </div>
-          )}
-        </div>
-      </div>
 
-      {/* Edit Drawer */}
-      <SlideOverDrawer
-        open={Boolean(editing)}
-        onClose={() => setEditing(null)}
-        title={`Edit Assignment · ${editing?.booth_code || ''}`}
-      >
-        {editing && (
-          <form onSubmit={handleSaveEdit} className="space-y-4 text-xs">
-            <div>
-              <label className="block font-semibold text-mapu-navy mb-1">Date</label>
-              <input
-                type="date"
-                value={editDate}
-                onChange={(e) => setEditDate(e.target.value)}
-                required
-                className="mapu-input"
-              />
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">
+                  Planned Start Date (optional)
+                </label>
+                <input
+                  type="date"
+                  value={plannedStart}
+                  onChange={(e) => setPlannedStart(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">
+                  Target Completion Date (optional)
+                </label>
+                <input
+                  type="date"
+                  value={targetCompletion}
+                  onChange={(e) => setTargetCompletion(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">
+                  Description (optional)
+                </label>
+                <input
+                  value={description}
+                  onChange={(e) => setDescription(e.target.value)}
+                  placeholder="Multi-booth family survey phase"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
             </div>
-            <div>
-              <label className="block font-semibold text-mapu-navy mb-1">Surveyor</label>
-              <select
-                value={editWorkerId}
-                onChange={(e) => setEditWorkerId(e.target.value)}
-                className="mapu-select w-full"
-              >
-                {allWorkers.map((w) => (
-                  <option key={w.id} value={w.id}>
-                    {w.display_name}
-                  </option>
+
+            <div className="space-y-2">
+              <div className="text-xs font-semibold text-slate-700">
+                Select Booth Coverage ({selectedBoothIds.length} selected)
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2 max-h-56 overflow-y-auto rounded-lg border border-slate-200 p-3">
+                {constituencyBooths.map((b) => (
+                  <label
+                    key={b.id}
+                    className="flex items-center gap-2 text-xs text-slate-800 cursor-pointer"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={selectedBoothIds.includes(b.id)}
+                      onChange={() => toggleBooth(b.id)}
+                      className="rounded border-slate-300"
+                    />
+                    <span className="truncate font-mono">{b.code}</span>
+                  </label>
                 ))}
-              </select>
+              </div>
             </div>
-            <div>
-              <label className="block font-semibold text-mapu-navy mb-1">
-                Operational Instruction
-              </label>
-              <textarea
-                rows={3}
-                maxLength={500}
-                value={editInstruction}
-                onChange={(e) => setEditInstruction(e.target.value)}
-                className="w-full rounded-md border border-mapu-border p-2.5 text-xs"
-              />
+
+            <div className="space-y-2">
+              <div className="text-xs font-semibold text-slate-700">
+                Assign Surveyors ({selectedWorkerIds.length} selected)
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2 max-h-40 overflow-y-auto rounded-lg border border-slate-200 p-3">
+                {workers.map((w) => (
+                  <label
+                    key={w.id}
+                    className="flex items-center gap-2 text-xs text-slate-800 cursor-pointer"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={selectedWorkerIds.includes(w.id)}
+                      onChange={() => toggleWorker(w.id)}
+                      className="rounded border-slate-300"
+                    />
+                    <span className="truncate">{w.display_name}</span>
+                  </label>
+                ))}
+              </div>
             </div>
-            <div className="flex justify-end gap-2 pt-2">
-              <Button variant="secondary" onClick={() => setEditing(null)}>
-                Cancel
+
+            <div className="flex items-center gap-2">
+              <Button type="submit" variant="primary" disabled={busy}>
+                {busy ? 'Creating…' : 'Create Phase'}
               </Button>
-              <Button type="submit" variant="primary" loading={busy}>
-                Save Changes
+              <Button type="button" variant="secondary" onClick={() => setShowCreate(false)}>
+                Cancel
               </Button>
             </div>
           </form>
-        )}
-      </SlideOverDrawer>
+        </SectionCard>
+      )}
 
-      <ConfirmDialog
-        open={Boolean(cancelling)}
-        title="Cancel Daily Assignment?"
-        description={`Cancel ${cancelling?.booth_code || ''} assigned to ${cancelling?.field_worker_name || ''} for ${cancelling?.assignment_date || ''}? The cancelled record will remain in the audit trail.`}
-        confirmLabel="Confirm Cancel"
-        destructive
-        busy={busy}
-        onConfirm={handleConfirmCancel}
-        onCancel={() => setCancelling(null)}
-      />
+      <SectionCard title="Fieldwork Phases">
+        {loading ? (
+          <TableSkeleton rows={4} />
+        ) : phases.length === 0 ? (
+          <EmptyStatePanel
+            title="No survey phases yet"
+            description="Create a fieldwork phase to group booths (e.g. AC01-037 to AC01-041) and assign surveyors."
+          />
+        ) : (
+          <div className="divide-y divide-slate-200">
+            {phases.map((p) => (
+              <div
+                key={p.id}
+                className="py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <Layers className="w-4 h-4 text-slate-500" />
+                    <span className="font-mono text-xs font-bold text-slate-900">{p.code}</span>
+                    <span className="text-sm font-semibold text-slate-900">{p.name}</span>
+                    <StatusPill tone={PHASE_TONE[p.status]} label={p.status} />
+                  </div>
+                  <div className="text-xs text-slate-500 mt-1">
+                    {p.total_booths} booths ({p.booth_codes.join(', ') || 'none'}) ·{' '}
+                    {p.active_surveyor_count} surveyors · {p.completed_unique_voters}/
+                    {p.total_electors} voters ({p.coverage_pct}%)
+                  </div>
+                </div>
+                <Button variant="secondary" onClick={() => void openPhase(p.id)}>
+                  Manage Phase
+                </Button>
+              </div>
+            ))}
+          </div>
+        )}
+      </SectionCard>
+
+      {selectedPhase && (
+        <SectionCard
+          title={`${selectedPhase.code} — ${selectedPhase.name}`}
+          action={
+            <div className="flex items-center gap-2 flex-wrap">
+              {selectedPhase.status === 'draft' && (
+                <Button
+                  variant="primary"
+                  disabled={busy}
+                  onClick={() => void handlePhaseAction(selectedPhase.id, 'activate')}
+                >
+                  <PlayCircle className="w-4 h-4" /> Activate
+                </Button>
+              )}
+              {selectedPhase.status === 'active' && (
+                <Button
+                  variant="secondary"
+                  disabled={busy}
+                  onClick={() => void handlePhaseAction(selectedPhase.id, 'pause')}
+                >
+                  <PauseCircle className="w-4 h-4" /> Pause
+                </Button>
+              )}
+              {selectedPhase.status === 'paused' && (
+                <Button
+                  variant="primary"
+                  disabled={busy}
+                  onClick={() => void handlePhaseAction(selectedPhase.id, 'resume')}
+                >
+                  <PlayCircle className="w-4 h-4" /> Resume
+                </Button>
+              )}
+              {(selectedPhase.status === 'active' || selectedPhase.status === 'paused') && (
+                <Button
+                  variant="secondary"
+                  disabled={busy}
+                  onClick={() => void handlePhaseAction(selectedPhase.id, 'complete')}
+                >
+                  <CheckCircle2 className="w-4 h-4" /> Complete Phase
+                </Button>
+              )}
+              {selectedPhase.status !== 'completed' && selectedPhase.status !== 'cancelled' && (
+                <Button
+                  variant="secondary"
+                  disabled={busy}
+                  onClick={() => void handlePhaseAction(selectedPhase.id, 'cancel')}
+                >
+                  <XCircle className="w-4 h-4" /> Cancel
+                </Button>
+              )}
+            </div>
+          }
+        >
+          <div className="space-y-4">
+            <div className="text-xs text-slate-600 flex items-center gap-2 flex-wrap">
+              <Users className="w-4 h-4" />
+              <span>
+                Surveyors:{' '}
+                {selectedPhase.surveyors
+                  .filter((s) => s.status === 'active')
+                  .map((s) => s.display_name)
+                  .join(', ') || 'None'}
+              </span>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 text-slate-500 uppercase">
+                    <th className="py-2 pr-3">Booth</th>
+                    <th className="py-2 pr-3">Status</th>
+                    <th className="py-2 pr-3">Coverage</th>
+                    <th className="py-2 pr-3">Families</th>
+                    <th className="py-2 pr-3">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {selectedPhase.booths.map((b) => (
+                    <tr key={b.booth_id}>
+                      <td className="py-2.5 pr-3 font-mono font-semibold">{b.booth_code}</td>
+                      <td className="py-2.5 pr-3 capitalize">{b.status.replace('_', ' ')}</td>
+                      <td className="py-2.5 pr-3 font-mono">
+                        {b.completed_unique_voters}/{b.total_electors} ({b.coverage_pct}%)
+                      </td>
+                      <td className="py-2.5 pr-3 font-mono">{b.family_submissions}</td>
+                      <td className="py-2.5 pr-3">
+                        {b.status !== 'completed' &&
+                          selectedPhase.status !== 'completed' &&
+                          selectedPhase.status !== 'cancelled' && (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() =>
+                                void handleFinalizeBooth(selectedPhase.id, b.booth_id)
+                              }
+                              className="text-xs font-semibold text-blue-700 hover:underline disabled:opacity-50"
+                            >
+                              Finalize Booth
+                            </button>
+                          )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </SectionCard>
+      )}
     </div>
   );
 }
