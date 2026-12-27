@@ -62,6 +62,7 @@ export function AssignmentPlannerPage() {
   const [targetCompletion, setTargetCompletion] = useState('');
   const [selectedBoothIds, setSelectedBoothIds] = useState<string[]>([]);
   const [selectedWorkerIds, setSelectedWorkerIds] = useState<string[]>([]);
+  const [addSurveyorIds, setAddSurveyorIds] = useState<string[]>([]);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -204,6 +205,33 @@ export function AssignmentPlannerPage() {
     setSelectedWorkerIds((prev) =>
       prev.includes(wid) ? prev.filter((id) => id !== wid) : [...prev, wid]
     );
+  };
+
+  const toggleAddSurveyor = (wid: string) => {
+    setAddSurveyorIds((prev) =>
+      prev.includes(wid) ? prev.filter((id) => id !== wid) : [...prev, wid]
+    );
+  };
+
+  const handleAddSurveyors = async (phaseId: string) => {
+    if (addSurveyorIds.length === 0) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const updated = await apiRequest<SurveyPhaseDetail>(`/phases/${phaseId}/surveyors`, {
+        method: 'POST',
+        body: JSON.stringify({ field_worker_ids: addSurveyorIds }),
+      });
+      setSelectedPhase(updated);
+      setAddSurveyorIds([]);
+      setNotice('Surveyors added to phase.');
+      await loadData();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to add surveyors to phase.');
+    } finally {
+      setBusy(false);
+    }
   };
 
   const constituencyBooths = booths.filter(
@@ -482,16 +510,96 @@ export function AssignmentPlannerPage() {
           }
         >
           <div className="space-y-4">
-            <div className="text-xs text-slate-600 flex items-center gap-2 flex-wrap">
-              <Users className="w-4 h-4" />
-              <span>
-                Surveyors:{' '}
-                {selectedPhase.surveyors
-                  .filter((s) => s.status === 'active')
-                  .map((s) => s.display_name)
-                  .join(', ') || 'None'}
-              </span>
+            <div className="space-y-2">
+              <div className="text-xs font-semibold text-slate-700 flex items-center gap-2">
+                <Users className="w-4 h-4" />
+                <span>Phase Surveyors ({selectedPhase.surveyors.length})</span>
+              </div>
+              {selectedPhase.surveyors.length === 0 ? (
+                <div className="text-xs text-slate-500">No surveyors assigned to this phase yet.</div>
+              ) : (
+                <div className="flex flex-wrap gap-2">
+                  {selectedPhase.surveyors.map((s) => (
+                    <span
+                      key={s.field_worker_id}
+                      className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs ${
+                        s.status === 'active'
+                          ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                          : 'border-slate-200 bg-slate-50 text-slate-500'
+                      }`}
+                    >
+                      <span className="font-semibold">{s.display_name}</span>
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${
+                          s.status === 'active'
+                            ? 'bg-emerald-200/70 text-emerald-900'
+                            : 'bg-slate-200 text-slate-700'
+                        }`}
+                      >
+                        {s.status}
+                      </span>
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
+
+            {selectedPhase.status !== 'completed' && selectedPhase.status !== 'cancelled' && (
+              <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-2.5">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <span className="text-xs font-semibold text-slate-800">
+                    Add Surveyors ({addSurveyorIds.length} selected)
+                  </span>
+                  <Button
+                    type="button"
+                    disabled={busy || addSurveyorIds.length === 0}
+                    onClick={() => void handleAddSurveyors(selectedPhase.id)}
+                  >
+                    Add Surveyors
+                  </Button>
+                </div>
+                {(() => {
+                  const activeIds = new Set(
+                    selectedPhase.surveyors
+                      .filter((s) => s.status === 'active')
+                      .map((s) => s.field_worker_id)
+                  );
+                  const availableWorkers = workers.filter((w) => !activeIds.has(w.id));
+                  if (availableWorkers.length === 0) {
+                    return (
+                      <div className="text-xs text-slate-500">
+                        All active field surveyors are already assigned to this phase.
+                      </div>
+                    );
+                  }
+                  return (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-44 overflow-y-auto">
+                      {availableWorkers.map((w) => (
+                        <label
+                          key={w.id}
+                          className="flex items-center gap-2 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs cursor-pointer"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={addSurveyorIds.includes(w.id)}
+                            onChange={() => toggleAddSurveyor(w.id)}
+                          />
+                          <span className="truncate">
+                            <span className="font-semibold text-slate-800">{w.display_name}</span>
+                            {(w.username || w.email) && (
+                              <span className="text-slate-500">
+                                {' '}
+                                ({w.username || w.email})
+                              </span>
+                            )}
+                          </span>
+                        </label>
+                      ))}
+                    </div>
+                  );
+                })()}
+              </div>
+            )}
 
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
