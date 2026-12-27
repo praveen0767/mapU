@@ -91,14 +91,22 @@ from mapu_api.modules.organisation.models import Booth, User, UserGeographicScop
 from mapu_api.modules.surveys.family_schemas import (
     ElectorSearchItemOut,
     FamilyInterviewStartRequest,
+    FamilyMapOut,
     FamilySurveyDetailOut,
     HouseholdSuggestionOut,
+    RelationshipVerificationOut,
+    RelationshipVerifyRequest,
 )
 from mapu_api.modules.surveys.family_service import (
     get_elector_for_family,
     get_household_suggestions,
     search_electors_for_family,
     start_family_interview,
+)
+from mapu_api.modules.surveys.relationship_service import (
+    discover_family_relationships,
+    revoke_family_relationship,
+    verify_family_relationship,
 )
 
 router = APIRouter(tags=["References & Assignments"])
@@ -340,6 +348,75 @@ def get_my_elector_household_suggestions(
         authorized_booths=allowed_booths,
         elector_id=elector_id,
         limit=limit,
+    )
+
+
+@router.get(
+    "/me/electors/{elector_id}/family-map",
+    response_model=FamilyMapOut,
+)
+def get_my_elector_family_map(
+    elector_id: UUID,
+    limit_per_group: int = Query(default=20, ge=1, le=30),
+    include_dismissed: bool = Query(default=False),
+    auth: AuthContext = Depends(require_permission(PERM_VISITS_WRITE_OWN)),
+    db: Session = Depends(get_db),
+) -> FamilyMapOut:
+    allowed_booths = get_authorized_booth_ids(db, auth)
+    return discover_family_relationships(
+        db,
+        authorized_booths=allowed_booths,
+        primary_elector_id=elector_id,
+        limit_per_group=limit_per_group,
+        include_dismissed=include_dismissed,
+    )
+
+
+@router.post(
+    "/me/electors/{elector_id}/relationships/verify",
+    response_model=RelationshipVerificationOut,
+)
+def verify_my_elector_relationship(
+    elector_id: UUID,
+    payload: RelationshipVerifyRequest,
+    request: Request,
+    auth: AuthContext = Depends(require_permission(PERM_VISITS_WRITE_OWN)),
+    db: Session = Depends(get_db),
+) -> RelationshipVerificationOut:
+    allowed_booths = get_authorized_booth_ids(db, auth)
+    return verify_family_relationship(
+        db,
+        actor_user_id=auth.user.id,
+        authorized_booths=allowed_booths,
+        person_a_elector_id=elector_id,
+        person_b_elector_id=payload.candidate_elector_id,
+        action=payload.action,
+        proposed_relationship=payload.proposed_relationship,
+        confirmed_relationship=payload.confirmed_relationship,
+        evidence_category=payload.evidence_category,
+        evidence_source=payload.evidence_source,
+        audit_notes=payload.audit_notes,
+        request_id=get_request_id(request),
+    )
+
+
+@router.post(
+    "/me/relationships/{verification_id}/revoke",
+    response_model=RelationshipVerificationOut,
+)
+def revoke_my_elector_relationship(
+    verification_id: UUID,
+    request: Request,
+    auth: AuthContext = Depends(require_permission(PERM_VISITS_WRITE_OWN)),
+    db: Session = Depends(get_db),
+) -> RelationshipVerificationOut:
+    allowed_booths = get_authorized_booth_ids(db, auth)
+    return revoke_family_relationship(
+        db,
+        actor_user_id=auth.user.id,
+        authorized_booths=allowed_booths,
+        verification_id=verification_id,
+        request_id=get_request_id(request),
     )
 
 

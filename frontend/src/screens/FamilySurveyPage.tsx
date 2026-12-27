@@ -22,6 +22,7 @@ import {
 import { apiRequest, ApiError } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { SurveyorMobileShell } from '../components/surveyor/SurveyorMobileShell';
+import { FamilyMappingPanel } from '../components/family/FamilyMappingPanel';
 import {
   getPendingFamilySubmission,
   removePendingFamilySubmission,
@@ -31,6 +32,7 @@ import type {
   ColourGrade,
   ElectorSearchItem,
   FamilyFeedback,
+  FamilyMapCandidate,
   FamilyMemberInput,
   FamilySurveyDetail,
   FamilySurveySummary,
@@ -140,11 +142,7 @@ export function FamilySurveyPage() {
   const [starting, setStarting] = useState(false);
   const [declining, setDeclining] = useState(false);
 
-  // Smart Household Discovery suggestions
-  const [suggestions, setSuggestions] = useState<HouseholdSuggestion[]>([]);
-  const [loadingSuggestions, setLoadingSuggestions] = useState(false);
-  const [suggestionsError, setSuggestionsError] = useState<string | null>(null);
-  const [dismissedSuggestionIds, setDismissedSuggestionIds] = useState<string[]>([]);
+  // Staged candidates selected from Family Mapping (always consent_granted: false until individually consented)
   const [stagedCandidates, setStagedCandidates] = useState<
     Array<HouseholdSuggestion & { relationship: string; relationship_confirmed: boolean }>
   >([]);
@@ -381,32 +379,33 @@ export function FamilySurveyPage() {
     };
   }, [memberQuery, showAddSearch]);
 
-  const loadSuggestions = useCallback(async (electorId: string) => {
-    setLoadingSuggestions(true);
-    setSuggestionsError(null);
-    setSuggestions([]);
-    try {
-      const rows = await apiRequest<HouseholdSuggestion[]>(
-        `/me/electors/${encodeURIComponent(electorId)}/household-suggestions?limit=10`
-      );
-      setSuggestions(rows);
-    } catch (err) {
-      setSuggestionsError(
-        err instanceof ApiError
-          ? `${err.message}${err.requestId ? ` (Ref: ${err.requestId})` : ''}`
-          : 'Could not load possible household members.'
-      );
-    } finally {
-      setLoadingSuggestions(false);
-    }
-  }, []);
-
   useEffect(() => {
     if (!selectedPrimary || visit || authLoading || !user) return;
-    setDismissedSuggestionIds([]);
     setStagedCandidates([]);
-    void loadSuggestions(selectedPrimary.elector_id);
-  }, [selectedPrimary, visit, authLoading, user, loadSuggestions]);
+  }, [selectedPrimary, visit, authLoading, user]);
+
+  const handleStageMappedCandidate = (cand: FamilyMapCandidate, relationship: string) => {
+    const asSuggestion: HouseholdSuggestion = {
+      elector_id: cand.elector_id,
+      full_name: cand.full_name,
+      relative_name: cand.relative_name,
+      serial_number: cand.serial_number,
+      booth_id: cand.booth_id,
+      booth_code: cand.booth_code,
+      booth_short: cand.booth_short,
+      house_no: cand.house_no,
+      section_name: cand.section_name,
+      short_address: cand.short_address,
+      match_type:
+        cand.evidence_category === 'STRONG_SOURCE_MATCH'
+          ? 'STRONG_ROLL_RELATIONSHIP_MATCH'
+          : 'POSSIBLE_SAME_HOUSEHOLD',
+      match_reasons: cand.match_reasons,
+      already_submitted: cand.already_submitted,
+      is_different_booth: cand.is_different_booth,
+    };
+    handleStageCandidate(asSuggestion, relationship);
+  };
 
   const handleStageCandidate = (cand: HouseholdSuggestion, relationship: string) => {
     setStagedCandidates((prev) => {
@@ -935,109 +934,12 @@ export function FamilySurveyPage() {
                     </button>
                   </div>
 
-                  {/* Smart Household Discovery: Possible Household Members */}
-                  <div className="pt-3 border-t border-mapu-border space-y-2">
-                    <div className="flex items-center justify-between">
-                      <h3 className="text-xs font-bold uppercase tracking-wide text-mapu-navy">
-                        Possible Household Members
-                      </h3>
-                      {stagedCandidates.length > 0 && (
-                        <span className="text-[11px] font-semibold text-emerald-700">
-                          {stagedCandidates.length} staged (consent pending)
-                        </span>
-                      )}
-                    </div>
-
-                    {loadingSuggestions && (
-                      <div className="flex items-center gap-2 text-xs text-mapu-muted py-1">
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        <span>Finding possible household members…</span>
-                      </div>
-                    )}
-
-                    {suggestionsError && (
-                      <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800 flex items-center justify-between gap-2">
-                        <span>{suggestionsError}</span>
-                        <button
-                          type="button"
-                          onClick={() => void loadSuggestions(selectedPrimary.elector_id)}
-                          className="font-bold underline shrink-0"
-                        >
-                          Retry
-                        </button>
-                      </div>
-                    )}
-
-                    {!loadingSuggestions && !suggestionsError && suggestions.length === 0 && (
-                      <div className="text-xs text-mapu-muted">
-                        No possible household matches found. You can still add members manually
-                        after starting.
-                      </div>
-                    )}
-
-                    {suggestions
-                      .filter((s) => !dismissedSuggestionIds.includes(s.elector_id))
-                      .map((cand) => {
-                        const isStaged = stagedCandidates.some(
-                          (c) => c.elector_id === cand.elector_id
-                        );
-                        return (
-                          <div
-                            key={cand.elector_id}
-                            className="rounded-lg border border-mapu-border bg-white p-2.5 space-y-2"
-                          >
-                            <div className="flex items-start justify-between gap-2">
-                              <div className="min-w-0">
-                                <div className="text-xs font-bold text-mapu-navy truncate">
-                                  {cand.full_name}
-                                </div>
-                                <div className="text-[11px] text-mapu-muted">
-                                  {cand.booth_code} · Serial #{cand.serial_number}
-                                  {cand.house_no ? ` · H.No. ${cand.house_no}` : ''}
-                                  {cand.is_different_booth && (
-                                    <span className="ml-1 rounded bg-amber-100 px-1 py-0.5 text-[10px] font-bold text-amber-800">
-                                      Different Booth
-                                    </span>
-                                  )}
-                                </div>
-                                <div className="text-[11px] text-slate-600 mt-0.5">
-                                  {cand.match_type === 'STRONG_ROLL_RELATIONSHIP_MATCH'
-                                    ? 'Strong electoral-roll relationship match'
-                                    : 'Possible same-household match'}
-                                  {cand.match_reasons.length > 0
-                                    ? ` · ${cand.match_reasons[0]}`
-                                    : ''}
-                                </div>
-                              </div>
-                              {cand.already_submitted && (
-                                <span className="shrink-0 rounded bg-rose-50 border border-rose-200 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700">
-                                  Surveyed
-                                </span>
-                              )}
-                            </div>
-                            <div className="flex items-center gap-2">
-                              <button
-                                type="button"
-                                disabled={isStaged || cand.already_submitted}
-                                onClick={() => handleStageCandidate(cand, 'Not specified')}
-                                className="flex-1 rounded-lg bg-mapu-navy px-2.5 py-1.5 text-[11px] font-bold text-white disabled:opacity-50"
-                              >
-                                {isStaged ? 'Added (verify on form)' : 'Add to Interview'}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setDismissedSuggestionIds((prev) => [...prev, cand.elector_id])
-                                }
-                                className="rounded-lg border border-mapu-border px-2.5 py-1.5 text-[11px] font-semibold text-mapu-muted"
-                              >
-                                Dismiss
-                              </button>
-                            </div>
-                          </div>
-                        );
-                      })}
-                  </div>
+                  {/* Advanced Family Relationship Mapping Engine */}
+                  <FamilyMappingPanel
+                    primaryElectorId={selectedPrimary.elector_id}
+                    stagedIds={stagedCandidates.map((c) => c.elector_id)}
+                    onStageCandidate={handleStageMappedCandidate}
+                  />
                 </div>
               )}
             </section>

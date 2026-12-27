@@ -197,3 +197,71 @@ class VisitElector(Base):
     )
 
     visit: Mapped[Visit] = relationship(back_populates="family_members", lazy="raise")
+
+
+class ElectorRelationshipVerification(Base):
+    """Explicit surveyor-verified relationship link between two electoral-roll records.
+
+    Suggestions displayed in the UI NEVER create rows here automatically.
+    Confirming a relationship here NEVER implies consent to be surveyed.
+    """
+
+    __tablename__ = "elector_relationship_verifications"
+    __table_args__ = (
+        UniqueConstraint(
+            "person_a_elector_id",
+            "person_b_elector_id",
+            name="uq_rel_verif_pair",
+        ),
+        CheckConstraint(
+            "person_a_elector_id <> person_b_elector_id",
+            name="ck_rel_verif_not_self",
+        ),
+        CheckConstraint(
+            "verification_status IN ('confirmed', 'corrected', 'dismissed', 'revoked')",
+            name="ck_rel_verif_status",
+        ),
+        CheckConstraint(
+            "confirmed_relationship IS NULL OR confirmed_relationship IN ("
+            "'father', 'mother', 'husband', 'wife', 'son', 'daughter', "
+            "'brother', 'sister', 'other_relative', 'unrelated_household_member', 'not_sure'"
+            ")",
+            name="ck_rel_verif_confirmed_type",
+        ),
+        CheckConstraint(
+            "evidence_category IN ("
+            "'STRONG_SOURCE_MATCH', 'SUPPORTED_HOUSEHOLD_MATCH', "
+            "'POSSIBLE_MATCH', 'UNVERIFIED_HOUSEHOLD_MEMBER'"
+            ")",
+            name="ck_rel_verif_evidence_category",
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    person_a_elector_id: Mapped[UUID] = mapped_column(
+        ForeignKey("booth_electors.id", ondelete="RESTRICT"), index=True
+    )
+    person_b_elector_id: Mapped[UUID] = mapped_column(
+        ForeignKey("booth_electors.id", ondelete="RESTRICT"), index=True
+    )
+    proposed_relationship: Mapped[str] = mapped_column(String(40))
+    confirmed_relationship: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    verification_status: Mapped[str] = mapped_column(String(24), index=True)
+    evidence_category: Mapped[str] = mapped_column(String(40))
+    evidence_source: Mapped[str] = mapped_column(String(120))
+    verification_method: Mapped[str] = mapped_column(
+        String(40), default="surveyor_manual", server_default=text("'surveyor_manual'")
+    )
+    verified_by_user_id: Mapped[UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="RESTRICT"), index=True
+    )
+    verified_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoked_by_user_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="RESTRICT"), nullable=True
+    )
+    audit_notes: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, onupdate=utc_now
+    )

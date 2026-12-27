@@ -197,3 +197,127 @@ class FamilySurveyReportOut(BaseModel):
     total_rows: int
     total_families: int
     rows: list[FamilySurveyReportRowOut]
+
+
+EvidenceCategory = Literal[
+    "STRONG_SOURCE_MATCH",
+    "SUPPORTED_HOUSEHOLD_MATCH",
+    "POSSIBLE_MATCH",
+    "UNVERIFIED_HOUSEHOLD_MEMBER",
+]
+RelationshipVerificationStatus = Literal[
+    "unverified", "confirmed", "corrected", "dismissed", "revoked"
+]
+ConfirmedRelationshipType = Literal[
+    "father",
+    "mother",
+    "husband",
+    "wife",
+    "son",
+    "daughter",
+    "brother",
+    "sister",
+    "other_relative",
+    "unrelated_household_member",
+    "not_sure",
+]
+ProposedRelationshipType = Literal[
+    "wife",
+    "husband",
+    "possible_spouse",
+    "son",
+    "daughter",
+    "possible_child",
+    "father",
+    "mother",
+    "possible_parent",
+    "brother",
+    "sister",
+    "possible_sibling",
+    "possible_relative",
+    "household_member",
+]
+
+
+class FamilyMapCandidateOut(BaseModel):
+    elector_id: UUID
+    full_name: str
+    relative_name: str | None = None
+    relative_type: str | None = None
+    gender: str | None = None
+    age: int | None = None
+    serial_number: int
+    booth_id: UUID
+    booth_code: str
+    booth_short: str
+    house_no: str | None = None
+    section_name: str | None = None
+    short_address: str = "N/A"
+    proposed_relationship: ProposedRelationshipType
+    relationship_label: str
+    evidence_category: EvidenceCategory
+    evidence_explanation: str
+    match_reasons: list[str]
+    via_elector_id: UUID | None = None
+    via_name: str | None = None
+    already_submitted: bool = False
+    is_different_booth: bool = False
+    verification_id: UUID | None = None
+    verification_status: RelationshipVerificationStatus = "unverified"
+    confirmed_relationship: ConfirmedRelationshipType | None = None
+    verified_at: datetime | None = None
+
+
+class FamilyMapPrimaryOut(BaseModel):
+    elector_id: UUID
+    full_name: str
+    relative_name: str | None = None
+    relative_type: str | None = None
+    gender: str | None = None
+    age: int | None = None
+    serial_number: int
+    booth_id: UUID
+    booth_code: str
+    booth_short: str
+    house_no: str | None = None
+    section_name: str | None = None
+    short_address: str = "N/A"
+
+
+class FamilyMapOut(BaseModel):
+    primary: FamilyMapPrimaryOut
+    possible_spouses: list[FamilyMapCandidateOut] = Field(default_factory=list)
+    possible_children: list[FamilyMapCandidateOut] = Field(default_factory=list)
+    possible_parents: list[FamilyMapCandidateOut] = Field(default_factory=list)
+    other_supported_relationships: list[FamilyMapCandidateOut] = Field(default_factory=list)
+    household_residents: list[FamilyMapCandidateOut] = Field(default_factory=list)
+    dismissed_count: int = 0
+    total_candidates: int = 0
+    cross_booth_count: int = 0
+    authorized_booth_count: int = 0
+
+
+class RelationshipVerifyRequest(BaseModel):
+    candidate_elector_id: UUID
+    action: Literal["confirm", "correct", "dismiss"]
+    proposed_relationship: str = Field(max_length=40)
+    confirmed_relationship: ConfirmedRelationshipType | None = None
+    evidence_category: EvidenceCategory = "POSSIBLE_MATCH"
+    evidence_source: str = Field(default="electoral_roll", max_length=120)
+    audit_notes: str | None = Field(default=None, max_length=500)
+
+
+class RelationshipVerificationOut(BaseModel):
+    id: UUID
+    person_a_elector_id: UUID
+    person_b_elector_id: UUID
+    proposed_relationship: str
+    confirmed_relationship: str | None = None
+    verification_status: RelationshipVerificationStatus
+    evidence_category: EvidenceCategory
+    evidence_source: str
+    verification_method: str
+    verified_by_user_id: UUID
+    verified_at: datetime
+    revoked_at: datetime | None = None
+    audit_notes: str | None = None

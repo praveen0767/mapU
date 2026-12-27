@@ -1675,3 +1675,87 @@ export interface HouseholdSuggestion {
   already_submitted: boolean;
   is_different_booth: boolean;
 }
+
+export type EvidenceCategory =
+  | 'STRONG_SOURCE_MATCH'
+  | 'SUPPORTED_HOUSEHOLD_MATCH'
+  | 'POSSIBLE_MATCH'
+  | 'UNVERIFIED_HOUSEHOLD_MEMBER';
+
+export type RelationshipVerificationStatus =
+  | 'unverified'
+  | 'confirmed'
+  | 'corrected'
+  | 'dismissed'
+  | 'revoked';
+
+export type ConfirmedRelationshipType =
+  | 'father'
+  | 'mother'
+  | 'husband'
+  | 'wife'
+  | 'son'
+  | 'daughter'
+  | 'brother'
+  | 'sister'
+  | 'other_relative'
+  | 'unrelated_household_member'
+  | 'not_sure';
+
+export interface FamilyMapCandidate {
+  elector_id: string;
+  full_name: string;
+  relative_name: string | null;
+  relative_type: string | null;
+  gender: string | null;
+  age: number | null;
+  serial_number: number;
+  booth_id: string;
+  booth_code: string;
+  booth_short: string;
+  house_no: string | null;
+  section_name: string | null;
+  short_address: string;
+  proposed_relationship: string;
+  relationship_label: string;
+  evidence_category: EvidenceCategory;
+  evidence_explanation: string;
+  match_reasons: string[];
+  via_elector_id: string | null;
+  via_name: string | null;
+  already_submitted: boolean;
+  is_different_booth: boolean;
+  verification_id: string | null;
+  verification_status: RelationshipVerificationStatus;
+  confirmed_relationship: ConfirmedRelationshipType | null;
+  verified_at: string | null;
+}
+
+export interface FamilyMapPrimary {
+  elector_id: string;
+  full_name: string;
+  relative_name: string | null;
+  relative_type: string | null;
+  gender: string | null;
+  age: number | null;
+  serial_number: number;
+  booth_id: string;
+  booth_code: string;
+  booth_short: string;
+  house_no: string | null;
+  section_name: string | null;
+  short_address: string;
+}
+
+export interface FamilyMapResponse {
+  primary: FamilyMapPrimary;
+  possible_spouses: FamilyMapCandidate[];
+  possible_children: FamilyMapCandidate[];
+  possible_parents: FamilyMapCandidate[];
+  other_supported_relationships: FamilyMapCandidate[];
+  household_residents: FamilyMapCandidate[];
+  dismissed_count: number;
+  total_candidates: number;
+  cross_booth_count: number;
+  authorized_booth_count: number;
+}
