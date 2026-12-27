@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
+from openpyxl.worksheet.table import Table, TableStyleInfo
 from sqlalchemy import String, and_, cast, delete, func, or_, select
 from sqlalchemy.orm import Session, aliased, selectinload
 
@@ -32,6 +33,7 @@ from mapu_api.modules.organisation.models import Booth, User
 from mapu_api.modules.questionnaires.models import Question, QuestionOption, SurveyVersion
 from mapu_api.modules.reports.daily_export import safe_excel_cell
 from mapu_api.modules.surveys.family_schemas import (
+    BoothPreferenceSummaryRowOut,
     ElectorSearchItemOut,
     FamilyAnswerOut,
     FamilyFeedbackIn,
@@ -1018,9 +1020,18 @@ def _format_feedback_text(raw: str | None) -> str:
     if parsed.suggestions and parsed.suggestions.strip():
         parts.append(f"Suggestions: {parsed.suggestions.strip()}")
     if parsed.follow_up_consent:
-        phone = f" ({parsed.contact_phone.strip()})" if parsed.contact_phone else ""
-        parts.append(f"Follow-up consent: Yes{phone}")
+        parts.append("Follow-up consent: Yes")
     return " | ".join(parts)
+
+
+def _format_colour_label(grade: str | None) -> str:
+    mapping = {
+        "green": "Green",
+        "yellow": "Yellow",
+        "red": "Red",
+        "not_recorded": "Not Recorded",
+    }
+    return mapping.get((grade or "not_recorded").lower(), "Not Recorded")
 
 
 def query_family_survey_report(
@@ -1068,8 +1079,8 @@ def query_family_survey_report(
             BoothElector.booth_id.in_(authorized_booth_ids),
         )
         .order_by(
-            primary_booth.code.asc(),
-            Visit.last_saved_at.desc(),
+            member_booth.code.asc(),
+            func.coalesce(Visit.submitted_at, Visit.last_saved_at).asc(),
             VisitElector.is_primary.desc(),
             BoothElector.serial_number.asc(),
         )
@@ -1115,6 +1126,14 @@ def query_family_survey_report(
 
     # Load saved Response rows for these visits (individual & household)
     answers_by_key: dict[tuple[UUID, UUID | None], list[str]] = {}
+    pref_counts: dict[tuple[str, str], int] = {}
+    visit_primary_booth_code = {
+        visit.id: p_booth.code for _, visit, _, p_booth, _, _, _, _ in raw_rows
+    }
+    member_booth_by_visit_elector = {
+        (visit.id, be.id): m_booth.code for _, visit, _, _, m_booth, be, _, _ in raw_rows
+    }
+    consented_elector_ids = {(visit.id, be.id) for _, visit, _, _, _, be, _, _ in raw_rows}
     resp_rows = db.execute(
         select(Response, Question)
         .join(Question, Question.id == Response.question_id)
@@ -1148,13 +1167,43 @@ def query_family_survey_report(
                 answers_by_key.setdefault((r.visit_id, r.elector_id), []).append(
                     f"{q.prompt_text}: {' / '.join(val_parts)}"
                 )
+            # Aggregate voting-preference single-choice answers by booth (suppressed if < 5)
+            is_pref_question = q.question_key in (
+                "first_priority",
+                "first_priority_party",
+                "voting_preference",
+                "preferred_party",
+                "party_preference",
+            ) or ("priority" in q.question_key and q.question_type == "single_choice")
+            if is_pref_question and r.selected_options:
+                if (
+                    r.elector_id is not None
+                    and (r.visit_id, r.elector_id) not in consented_elector_ids
+                ):
+                    continue
+                b_code = (
+                    member_booth_by_visit_elector.get((r.visit_id, r.elector_id))
+                    if r.elector_id is not None
+                    else visit_primary_booth_code.get(r.visit_id)
+                )
+                if b_code:
+                    for so in r.selected_options:
+                        lbl = opt_labels.get(so.option_id)
+                        if lbl:
+                            pref_counts[(b_code, lbl)] = pref_counts.get((b_code, lbl), 0) + 1
 
+    seen_visit_elector: set[tuple[UUID, UUID]] = set()
     report_rows: list[FamilySurveyReportRowOut] = []
     for ve, visit, _assignment, p_booth, m_booth, be, user, consent in raw_rows:
+        if (visit.id, be.id) in seen_visit_elector:
+            continue
+        seen_visit_elector.add((visit.id, be.id))
         ts = (visit.submitted_at or visit.last_saved_at).astimezone(_IST)
         q_parts = list(answers_by_key.get((visit.id, be.id), []))
         if ve.is_primary:
             q_parts.extend(answers_by_key.get((visit.id, None), []))
+        shared_issues_text = _format_shared_issues_text(visit.shared_booth_issues_json) or None
+        feedback_text = _format_feedback_text(visit.family_feedback_json) or None
         report_rows.append(
             FamilySurveyReportRowOut(
                 visit_id=visit.id,
@@ -1173,6 +1222,8 @@ def query_family_survey_report(
                     visit.id, format_voter_name(be.full_name) or be.full_name
                 ),
                 voter_name=format_voter_name(be.full_name) or be.full_name,
+                relative_name=format_voter_name(be.relative_name) if be.relative_name else None,
+                relative_type=be.relative_type,
                 serial_number=be.serial_number,
                 family_connection=ve.family_connection,
                 colour_grade=ve.colour_grade,  # type: ignore[arg-type]
@@ -1182,50 +1233,46 @@ def query_family_survey_report(
                 response_status=ve.response_status,
                 remarks=ve.remarks,
                 questionnaire_answers=" | ".join(q_parts) if q_parts else None,
-                shared_booth_issues=(
-                    _format_shared_issues_text(visit.shared_booth_issues_json) or None
-                )
-                if ve.is_primary
-                else None,
-                family_feedback=(_format_feedback_text(visit.family_feedback_json) or None)
-                if ve.is_primary
-                else None,
+                shared_booth_issues=shared_issues_text,
+                family_feedback=feedback_text,
                 consent_status=consent.outcome if consent else "granted",
             )
         )
+
+    preference_summary = [
+        BoothPreferenceSummaryRowOut(
+            booth_code=b_code,
+            response_option=opt_lbl,
+            response_count=cnt,
+        )
+        for (b_code, opt_lbl), cnt in sorted(pref_counts.items())
+        if cnt >= 5
+    ]
 
     return FamilySurveyReportOut(
         total_rows=len(report_rows),
         total_families=len(visit_ids),
         rows=report_rows,
+        preference_summary=preference_summary,
     )
 
 
 def build_family_surveys_excel(report: FamilySurveyReportOut) -> bytes:
     wb = Workbook()
     ws = wb.active
-    ws.title = "Family Surveys"
+    ws.title = "Family Survey Register"
+    ws.freeze_panes = "A2"
 
     headers = [
-        "Family Interview ID",
-        "Family/Primary Booth Code",
-        "Individual Member Booth Code",
-        "Surveyor Name",
-        "Survey Date",
-        "Submission Status",
-        "Primary Voter Name",
-        "Family Member Voter Name",
-        "Electoral Serial Number",
-        "Family Relationship",
-        "Issue Follow-up Priority",
-        "Personal Issue Category",
-        "Personal Issue",
-        "Response Status",
-        "Remarks",
-        "Questionnaire Answers",
-        "Shared Booth Issues",
-        "Family Feedback",
-        "Consent Status",
+        "Booth",
+        "SerialNumber",
+        "Name",
+        "Relative Name",
+        "Relative Type",
+        "Color",
+        "PersonalIssue",
+        "CommonIssue",
+        "Feedback",
     ]
     ws.append(headers)
     header_fill = PatternFill(start_color="0F2744", end_color="0F2744", fill_type="solid")
@@ -1239,31 +1286,64 @@ def build_family_surveys_excel(report: FamilySurveyReportOut) -> bytes:
     for row in report.rows:
         ws.append(
             [
-                safe_excel_cell(str(row.visit_id)),
-                safe_excel_cell(row.booth_code),
                 safe_excel_cell(row.member_booth_code),
-                safe_excel_cell(row.surveyor_name),
-                safe_excel_cell(row.survey_date_ist.isoformat()),
-                safe_excel_cell(row.submission_status),
-                safe_excel_cell(row.primary_voter_name),
+                int(row.serial_number),
                 safe_excel_cell(row.voter_name),
-                row.serial_number,
-                safe_excel_cell(row.family_connection or ""),
-                safe_excel_cell(row.follow_up_priority or row.colour_grade),
-                safe_excel_cell(row.personal_issue_category or ""),
+                safe_excel_cell(row.relative_name or ""),
+                safe_excel_cell(row.relative_type or ""),
+                safe_excel_cell(_format_colour_label(row.colour_grade)),
                 safe_excel_cell(row.personal_issue or ""),
-                safe_excel_cell(row.response_status or ""),
-                safe_excel_cell(row.remarks or ""),
-                safe_excel_cell(row.questionnaire_answers or ""),
                 safe_excel_cell(row.shared_booth_issues or ""),
                 safe_excel_cell(row.family_feedback or ""),
-                safe_excel_cell(row.consent_status),
             ]
         )
 
-    for col_idx, col_cells in enumerate(ws.columns, start=1):
-        max_len = max((len(str(c.value or "")) for c in col_cells), default=12)
-        ws.column_dimensions[get_column_letter(col_idx)].width = min(max(max_len + 3, 14), 48)
+    wrap_cols = {7, 8, 9}
+    for r_idx in range(2, len(report.rows) + 2):
+        for c_idx in wrap_cols:
+            ws.cell(row=r_idx, column=c_idx).alignment = Alignment(
+                horizontal="left", vertical="top", wrap_text=True
+            )
+
+    last_row = max(len(report.rows) + 1, 2)
+    ws.auto_filter.ref = f"A1:I{last_row}"
+    if report.rows:
+        tbl = Table(displayName="FamilySurveyRegister", ref=f"A1:I{len(report.rows) + 1}")
+        tbl.tableStyleInfo = TableStyleInfo(
+            name="TableStyleMedium2",
+            showFirstColumn=False,
+            showLastColumn=False,
+            showRowStripes=True,
+            showColumnStripes=False,
+        )
+        ws.add_table(tbl)
+
+    col_widths = {1: 14, 2: 14, 3: 26, 4: 24, 5: 15, 6: 14, 7: 34, 8: 34, 9: 34}
+    for col_idx, width in col_widths.items():
+        ws.column_dimensions[get_column_letter(col_idx)].width = width
+
+    if report.preference_summary:
+        ws_pref = wb.create_sheet(title="Booth Preference Summary")
+        ws_pref.freeze_panes = "A2"
+        pref_headers = ["Booth", "Response option", "Response count"]
+        ws_pref.append(pref_headers)
+        for col_idx in range(1, len(pref_headers) + 1):
+            cell = ws_pref.cell(row=1, column=col_idx)
+            cell.fill = header_fill
+            cell.font = header_font
+            cell.alignment = Alignment(horizontal="left", vertical="center")
+        for pref in report.preference_summary:
+            ws_pref.append(
+                [
+                    safe_excel_cell(pref.booth_code),
+                    safe_excel_cell(pref.response_option),
+                    int(pref.response_count),
+                ]
+            )
+        ws_pref.auto_filter.ref = f"A1:C{len(report.preference_summary) + 1}"
+        ws_pref.column_dimensions["A"].width = 16
+        ws_pref.column_dimensions["B"].width = 30
+        ws_pref.column_dimensions["C"].width = 18
 
     buf = BytesIO()
     wb.save(buf)

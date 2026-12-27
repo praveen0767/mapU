@@ -179,6 +179,8 @@ class FamilySurveyReportRowOut(BaseModel):
     submission_status: Literal["draft", "submitted"]
     primary_voter_name: str
     voter_name: str
+    relative_name: str | None = None
+    relative_type: str | None = None
     serial_number: int
     family_connection: str | None = None
     colour_grade: ColourGrade
@@ -193,10 +195,17 @@ class FamilySurveyReportRowOut(BaseModel):
     consent_status: str
 
 
+class BoothPreferenceSummaryRowOut(BaseModel):
+    booth_code: str
+    response_option: str
+    response_count: int
+
+
 class FamilySurveyReportOut(BaseModel):
     total_rows: int
     total_families: int
     rows: list[FamilySurveyReportRowOut]
+    preference_summary: list[BoothPreferenceSummaryRowOut] = Field(default_factory=list)
 
 
 EvidenceCategory = Literal[
