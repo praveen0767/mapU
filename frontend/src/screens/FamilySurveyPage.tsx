@@ -22,7 +22,13 @@ import {
 import { apiRequest, ApiError } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { SurveyorMobileShell } from '../components/surveyor/SurveyorMobileShell';
+import { ActivePhasePanel } from '../components/family/ActivePhasePanel';
 import { FamilyMappingPanel } from '../components/family/FamilyMappingPanel';
+import {
+  filterActiveSurveyorPhases,
+  formatEmptySearchMessage,
+  resolveSelectedPhaseId,
+} from '../lib/phaseScope';
 import {
   getPendingFamilySubmission,
   removePendingFamilySubmission,
@@ -38,6 +44,7 @@ import type {
   FamilySurveySummary,
   HouseholdSuggestion,
   SharedBoothIssues,
+  SurveyPhaseDetail,
   VisitEvidencePhoto,
 } from '../types';
 
@@ -137,6 +144,12 @@ export function FamilySurveyPage() {
   const [searchingPrimary, setSearchingPrimary] = useState(false);
   const [primarySearchError, setPrimarySearchError] = useState<string | null>(null);
   const [assignedBoothCount, setAssignedBoothCount] = useState<number | null>(null);
+  const [activePhases, setActivePhases] = useState<SurveyPhaseDetail[]>([]);
+  const [selectedPhaseId, setSelectedPhaseId] = useState<string | null>(null);
+  const [loadingPhases, setLoadingPhases] = useState(false);
+  const [phasesError, setPhasesError] = useState<string | null>(null);
+  const [effectiveBoothCodes, setEffectiveBoothCodes] = useState<string[]>([]);
+  const [effectiveScopeLoaded, setEffectiveScopeLoaded] = useState(false);
   const [selectedPrimary, setSelectedPrimary] = useState<ElectorSearchItem | null>(null);
   const [consentGranted, setConsentGranted] = useState(false);
   const [starting, setStarting] = useState(false);
@@ -277,8 +290,41 @@ export function FamilySurveyPage() {
     [hydrateFromDetail]
   );
 
+  const loadPhaseAndScope = useCallback(async () => {
+    if (!user) return;
+    setLoadingPhases(true);
+    setPhasesError(null);
+    try {
+      const [phaseRows, boothRows] = await Promise.all([
+        apiRequest<SurveyPhaseDetail[]>('/me/phases'),
+        apiRequest<Array<{ booth_id: string; booth_code: string }>>('/me/booths'),
+      ]);
+      const filtered = filterActiveSurveyorPhases(phaseRows, user.id);
+      setActivePhases(filtered);
+      setSelectedPhaseId((prev) => resolveSelectedPhaseId(filtered, prev));
+      const codes = Array.from(new Set(boothRows.map((b) => b.booth_code))).sort();
+      setEffectiveBoothCodes(codes);
+      setAssignedBoothCount(codes.length);
+      setEffectiveScopeLoaded(true);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        await refreshSession();
+        setPhasesError('Your session has expired. Please sign in again.');
+      } else {
+        setPhasesError(
+          err instanceof ApiError
+            ? `${err.message}${err.requestId ? ` (Ref: ${err.requestId})` : ''}`
+            : 'Unable to load active fieldwork phase.'
+        );
+      }
+    } finally {
+      setLoadingPhases(false);
+    }
+  }, [user, refreshSession]);
+
   useEffect(() => {
     if (authLoading || !user) return;
+    void loadPhaseAndScope();
     if (initialVisitId) {
       void loadVisitById(initialVisitId);
     } else {
@@ -304,7 +350,16 @@ export function FamilySurveyPage() {
         })();
       }
     }
-  }, [authLoading, user, initialVisitId, initialElectorId, loadVisitById, loadRecentDrafts, refreshSession]);
+  }, [
+    authLoading,
+    user,
+    initialVisitId,
+    initialElectorId,
+    loadPhaseAndScope,
+    loadVisitById,
+    loadRecentDrafts,
+    refreshSession,
+  ]);
 
   // Debounced server-side primary voter search
   useEffect(() => {
@@ -790,9 +845,23 @@ export function FamilySurveyPage() {
           </div>
         )}
 
-        {/* PHASE 1: Primary Voter Search (no booth dropdown, no full roster browsing) */}
+        {/* PHASE 1: Active Fieldwork Phase + Primary Voter Search (no booth dropdown) */}
         {!visit && (
           <div className="space-y-4">
+            {user && (
+              <ActivePhasePanel
+                phases={activePhases}
+                selectedPhaseId={selectedPhaseId}
+                onSelectPhase={setSelectedPhaseId}
+                surveyorName={user.display_name}
+                effectiveBoothCodes={effectiveBoothCodes}
+                effectiveScopeLoaded={effectiveScopeLoaded}
+                loading={loadingPhases}
+                error={phasesError}
+                onRefresh={() => void loadPhaseAndScope()}
+              />
+            )}
+
             <section className="rounded-xl border border-mapu-border bg-white p-4 shadow-xs space-y-3">
               <div>
                 <h2 className="text-sm font-bold text-mapu-navy">
@@ -838,9 +907,7 @@ export function FamilySurveyPage() {
                 primaryQuery.trim() &&
                 primaryResults.length === 0 && (
                   <div className="text-xs text-mapu-muted py-2">
-                    {assignedBoothCount === 0
-                      ? 'No polling booths are currently assigned to your account. Contact your coordinator.'
-                      : 'No matching voter found in your assigned booths. If the voter belongs to another booth, it is outside your authorised scope.'}
+                    {formatEmptySearchMessage(effectiveBoothCodes, effectiveScopeLoaded)}
                   </div>
                 )}
 
