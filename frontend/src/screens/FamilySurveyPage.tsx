@@ -902,10 +902,14 @@ export function FamilySurveyPage() {
                       className="mt-0.5 h-4 w-4 rounded border-mapu-border accent-mapu-navy"
                     />
                     <span>
-                      Respondent and family members gave explicit verbal consent to participate in
-                      this community research survey.
+                      The primary respondent has explicitly consented to participate in this
+                      community research survey.
                     </span>
                   </label>
+                  <p className="text-[11px] text-mapu-slate leading-relaxed">
+                    Every additional family member must independently consent before their personal
+                    details or survey answers are saved.
+                  </p>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     <button
