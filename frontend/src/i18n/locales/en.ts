@@ -4,7 +4,6 @@ export const en = {
   'app.loading': 'Loading mapU...',
   'app.signOut': 'Sign out',
   'app.language': 'Language',
-  'app.syntheticBanner': 'Synthetic Local Development · No Real Voter Data',
   'nav.admin': 'Admin Workspace',
   'nav.intelligence': 'Intelligence',
   'nav.geospatial': 'Geospatial',

@@ -8,6 +8,7 @@ import {
   Phone,
   RefreshCw,
   Search,
+  ShieldCheck,
   Users,
 } from 'lucide-react';
 import { apiRequest, ApiError } from '../api/client';
@@ -21,7 +22,19 @@ import type { CadreDirectory, CadreMember } from '../types';
 
 const PAGE_SIZE = 50;
 
-export function CadreDirectoryPage() {
+function cadreInitials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return '?';
+  if (parts.length === 1) return parts[0].slice(0, 1).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+}
+
+interface CadreDirectoryPageProps {
+  portal?: 'admin' | 'candidate';
+}
+
+export function CadreDirectoryPage({ portal = 'admin' }: CadreDirectoryPageProps = {}) {
+  const isCandidatePortal = portal === 'candidate';
   const [directory, setDirectory] = useState<CadreDirectory | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<ApiError | null>(null);
@@ -66,13 +79,25 @@ export function CadreDirectoryPage() {
   const exportUrl = `/api/v1/cadres/export.csv${exportParams.toString() ? `?${exportParams.toString()}` : ''}`;
 
   const totalPages = directory ? Math.max(1, Math.ceil(directory.total / PAGE_SIZE)) : 1;
+  const rangeStart = directory && directory.total > 0 ? page * PAGE_SIZE + 1 : 0;
+  const rangeEnd = directory
+    ? Math.min(page * PAGE_SIZE + directory.items.length, directory.total)
+    : 0;
 
   return (
     <div className="space-y-6">
       <PageHeader
-        eyebrow="Admin & Political Researcher · Restricted Directory"
+        eyebrow={
+          isCandidatePortal
+            ? 'Candidate Portal · Party Organisation'
+            : 'Admin & Political Researcher · Restricted Directory'
+        }
         title="Party Cadre Directory"
-        subtitle="Verified party cadre members organised by Village and Booth for internal coordination (Admin and Political Researcher access only)."
+        subtitle={
+          isCandidatePortal
+            ? 'Party cadre members mapped to villages and polling booths across your authorised constituency. Search, filter, and export the directory for constituency coordination.'
+            : 'Verified party cadre members organised by Village and Booth for internal coordination (Admin and Political Researcher access only).'
+        }
         actions={
           <>
             <a
@@ -94,6 +119,16 @@ export function CadreDirectoryPage() {
           </>
         }
       />
+
+      {isCandidatePortal && (
+        <div className="rounded-lg border border-mapu-navy/15 bg-mapu-tint/60 px-3.5 py-2.5 text-[11.5px] text-mapu-navy flex items-start gap-2">
+          <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5" />
+          <span>
+            Read-only directory scoped to your authorised constituency. Contact details are shown
+            for party cadre coordination only.
+          </span>
+        </div>
+      )}
 
       {error && (
         <div
@@ -136,7 +171,11 @@ export function CadreDirectoryPage() {
         <KpiTile
           label="Booths Covered"
           value={directory?.booths.length ?? 0}
-          subtext="Mapped to official Mandrem booths"
+          subtext={
+            isCandidatePortal
+              ? 'Mapped within your authorised constituency'
+              : 'Mapped to official Mandrem booths'
+          }
           accent="emerald"
         />
       </div>
@@ -243,7 +282,9 @@ export function CadreDirectoryPage() {
           </div>
         ) : error ? null : !directory || directory.items.length === 0 ? (
           <div className="p-10 text-center text-xs text-mapu-muted">
-            No party cadre members match the current filters.
+            {isCandidatePortal && !searchQuery && village === 'all' && !boothId
+              ? 'No party cadre records are available for your authorised constituency yet.'
+              : 'No party cadre members match the current filters.'}
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -257,14 +298,29 @@ export function CadreDirectoryPage() {
                   <th className="py-2.5 px-3">Booth</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-mapu-border">
+              <tbody
+                className={`divide-y divide-mapu-border transition-opacity ${
+                  loading ? 'opacity-60' : ''
+                }`}
+              >
                 {directory.items.map((cm: CadreMember) => (
-                  <tr key={cm.id} className="hover:bg-mapu-canvas/50">
+                  <tr
+                    key={cm.id}
+                    className="odd:bg-white even:bg-mapu-canvas/35 hover:bg-mapu-tint/50 transition-colors"
+                  >
                     <td className="py-2.5 px-3 font-mono text-mapu-muted whitespace-nowrap">
                       {cm.serial_number}
                     </td>
-                    <td className="py-2.5 px-3 font-semibold text-mapu-navy whitespace-nowrap">
-                      {cm.full_name}
+                    <td className="py-2.5 px-3 whitespace-nowrap">
+                      <div className="flex items-center gap-2.5">
+                        <span
+                          className="w-7 h-7 rounded-full bg-mapu-tint border border-mapu-navy/15 text-mapu-navy text-[10.5px] font-bold inline-flex items-center justify-center shrink-0"
+                          aria-hidden="true"
+                        >
+                          {cadreInitials(cm.full_name)}
+                        </span>
+                        <span className="font-semibold text-mapu-navy">{cm.full_name}</span>
+                      </div>
                     </td>
                     <td className="py-2.5 px-3 whitespace-nowrap">
                       <StatusPill label={cm.village} tone="navy" showDot={false} />
@@ -296,7 +352,8 @@ export function CadreDirectoryPage() {
         {directory && directory.total > 0 && (
           <div className="px-4 py-3 border-t border-mapu-border bg-mapu-canvas/40 flex items-center justify-between text-xs text-mapu-muted">
             <span>
-              Page {page + 1} of {totalPages} ({directory.total} cadres)
+              Showing {rangeStart}–{rangeEnd} of {directory.total} cadres · Page {page + 1} of{' '}
+              {totalPages}
             </span>
             <div className="flex items-center gap-1.5">
               <button

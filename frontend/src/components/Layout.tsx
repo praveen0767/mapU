@@ -891,10 +891,6 @@ export function Layout({ children }: { children: React.ReactNode }) {
                     )}
                   </div>
 
-                  <div className="rounded-md bg-mapu-gold-container border border-mapu-gold/50 px-2.5 py-1.5 text-[11px] text-mapu-gold-text">
-                    {t('app.syntheticBanner')}
-                  </div>
-
                   {readinessCheckedAt && (
                     <div className="text-[10px] font-mono text-mapu-muted text-right">
                       Checked {readinessCheckedAt}

@@ -7,7 +7,6 @@ export const kok: Record<TranslationKey, string> = {
   'app.loading': 'mapU लोड जाता...',
   'app.signOut': 'भितरल्यान भायर सरा',
   'app.language': 'भास',
-  'app.syntheticBanner': 'स्थानिक सिंथेटिक विकास · खरो मतदार डेटा ना',
   'nav.admin': 'प्रशासन कार्यक्षेत्र',
   'nav.intelligence': 'विश्लेषण',
   'nav.geospatial': 'भौगोलिक विश्लेषण',

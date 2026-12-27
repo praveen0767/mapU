@@ -7,7 +7,6 @@ export const hi: Record<TranslationKey, string> = {
   'app.loading': 'mapU लोड हो रहा है...',
   'app.signOut': 'साइन आउट',
   'app.language': 'भाषा',
-  'app.syntheticBanner': 'स्थानीय सिंथेटिक विकास · कोई वास्तविक मतदाता डेटा नहीं',
   'nav.admin': 'प्रशासन कार्यक्षेत्र',
   'nav.intelligence': 'इंटेलिजेंस',
   'nav.geospatial': 'भू-स्थानिक',

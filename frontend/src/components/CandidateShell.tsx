@@ -46,8 +46,9 @@ export function CandidateShell({ children }: { children: React.ReactNode }) {
   }
 
   // Candidate portal navigation MUST contain ONLY:
-  // 1. Geospatial (landing page & default dashboard)
-  // 2. Research Summary (published research summaries)
+  // 1. Geospatial (landing page & default dashboard with voter list & booth analysis)
+  // 2. Cadre Directory (scoped party cadre list)
+  // 3. Research Summary (published research summaries)
   const navLinks = [
     {
       href: '/candidate/geospatial',
@@ -56,18 +57,18 @@ export function CandidateShell({ children }: { children: React.ReactNode }) {
       active: pathname === '/candidate/geospatial' || pathname.startsWith('/candidate/geospatial/'),
     },
     {
+      href: '/candidate/cadres',
+      label: 'Cadre Directory',
+      icon: Users,
+      active: pathname === '/candidate/cadres' || pathname.startsWith('/candidate/cadres/'),
+    },
+    {
       href: '/candidate/research-summary',
       label: 'Research Summary',
       icon: BookOpen,
       active:
         pathname === '/candidate/research-summary' ||
         pathname.startsWith('/candidate/research-summary/'),
-    },
-    {
-      href: '/candidate/cadres',
-      label: 'Cadre Directory',
-      icon: Users,
-      active: pathname === '/candidate/cadres' || pathname.startsWith('/candidate/cadres/'),
     },
   ];
 
@@ -103,7 +104,7 @@ export function CandidateShell({ children }: { children: React.ReactNode }) {
 
         <nav className="flex-1 px-3 py-4 space-y-1">
           <div className="px-3 pb-2 text-[10px] font-semibold uppercase tracking-[0.09em] text-slate-400/80">
-            Executive Briefings
+            Constituency Briefings
           </div>
           {navLinks.map((item) => {
             const Icon = item.icon;
@@ -135,7 +136,7 @@ export function CandidateShell({ children }: { children: React.ReactNode }) {
         <div className="p-3 border-t border-white/[0.08] bg-black/15 space-y-2.5">
           <div className="rounded-md bg-white/[0.06] border border-white/10 px-3 py-2 text-[11px] text-slate-300 flex items-start gap-2">
             <ShieldCheck className="w-4 h-4 text-mapu-gold shrink-0 mt-0.5" />
-            <span>Read-only approved aggregates &amp; published research only.</span>
+            <span>Read-only aggregates, booth voter lists, cadre directory &amp; published research.</span>
           </div>
           <div className="px-1">
             <div className="text-xs font-semibold text-white truncate">{user.display_name}</div>
@@ -255,18 +256,19 @@ export function CandidateShell({ children }: { children: React.ReactNode }) {
         </main>
       </div>
 
-      {/* Mobile Bottom Nav (only 2 items: Geospatial & Research Summary) */}
+      {/* Mobile Bottom Nav (3 items: Geospatial, Cadre Directory & Research Summary) */}
       <nav
         aria-label="Candidate Mobile Navigation"
         className="lg:hidden fixed bottom-0 inset-x-0 z-20 bg-white/95 backdrop-blur-md border-t border-mapu-border survey-safe-bottom"
       >
-        <div className="grid grid-cols-2 h-14">
+        <div className="grid grid-cols-3 h-14">
           {navLinks.map((item) => {
             const Icon = item.icon;
             return (
               <Link
                 key={item.href}
                 href={item.href}
+                aria-current={item.active ? 'page' : undefined}
                 className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold ${
                   item.active ? 'text-mapu-navy' : 'text-mapu-muted'
                 }`}

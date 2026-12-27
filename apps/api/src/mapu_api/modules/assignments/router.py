@@ -20,7 +20,6 @@ from mapu_api.modules.access_control.policy import (
     PERM_REFERENCES_READ,
     PERM_VISITS_WRITE_OWN,
     ROLE_ADMIN,
-    ROLE_CANDIDATE,
     ROLE_COORDINATOR,
     ROLE_FIELD_WORKER,
     ROLE_RESEARCHER,
@@ -115,7 +114,6 @@ router = APIRouter(tags=["References & Assignments"])
 # Individual voter identities are limited to these approved operational roles.
 _ELECTOR_ROSTER_ROLES = (
     ROLE_ADMIN,
-    ROLE_CANDIDATE,
     ROLE_RESEARCHER,
     ROLE_COORDINATOR,
     ROLE_FIELD_WORKER,
