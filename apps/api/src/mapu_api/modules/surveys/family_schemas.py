@@ -293,6 +293,72 @@ class FamilyMapPrimaryOut(BaseModel):
     short_address: str = "N/A"
 
 
+TreeNodeType = Literal[
+    "root",
+    "spouse",
+    "parent",
+    "child",
+    "sibling",
+    "extended",
+    "household_resident",
+]
+
+
+class FamilyTreeNodeOut(BaseModel):
+    elector_id: UUID
+    full_name: str
+    relative_name: str | None = None
+    relative_type: str | None = None
+    gender: str | None = None
+    age: int | None = None
+    booth_id: UUID
+    booth_code: str
+    booth_short: str
+    serial_number: int
+    house_no: str | None = None
+    section_name: str | None = None
+    short_address: str = "N/A"
+    node_type: TreeNodeType
+    proposed_relationship: str
+    relationship_label: str
+    evidence_category: EvidenceCategory
+    evidence_explanation: str
+    verification_status: RelationshipVerificationStatus = "unverified"
+    confirmed_relationship: ConfirmedRelationshipType | None = None
+    verification_id: UUID | None = None
+    already_submitted: bool = False
+    is_different_booth: bool = False
+    depth: int
+    discovery_path: list[UUID] = Field(default_factory=list)
+
+
+class FamilyTreeEdgeOut(BaseModel):
+    source_elector_id: UUID
+    target_elector_id: UUID
+    proposed_relationship: str
+    relationship_label: str
+    evidence_category: EvidenceCategory
+    evidence_explanation: str
+    is_direct_relationship: bool
+    discovery_depth: int
+    verification_status: RelationshipVerificationStatus = "unverified"
+
+
+class FamilyTreeOut(BaseModel):
+    root_elector_id: UUID
+    nodes: list[FamilyTreeNodeOut] = Field(default_factory=list)
+    edges: list[FamilyTreeEdgeOut] = Field(default_factory=list)
+    total_nodes: int = 0
+    total_edges: int = 0
+    direct_relationship_count: int = 0
+    indirect_relationship_count: int = 0
+    household_resident_count: int = 0
+    cross_booth_count: int = 0
+    authorized_booth_count: int = 0
+    discovery_depth: int = 3
+    has_more: bool = False
+
+
 class FamilyMapOut(BaseModel):
     primary: FamilyMapPrimaryOut
     possible_spouses: list[FamilyMapCandidateOut] = Field(default_factory=list)
@@ -300,10 +366,12 @@ class FamilyMapOut(BaseModel):
     possible_parents: list[FamilyMapCandidateOut] = Field(default_factory=list)
     other_supported_relationships: list[FamilyMapCandidateOut] = Field(default_factory=list)
     household_residents: list[FamilyMapCandidateOut] = Field(default_factory=list)
+    tree: FamilyTreeOut | None = None
     dismissed_count: int = 0
     total_candidates: int = 0
     cross_booth_count: int = 0
     authorized_booth_count: int = 0
+    has_more: bool = False
 
 
 class RelationshipVerifyRequest(BaseModel):

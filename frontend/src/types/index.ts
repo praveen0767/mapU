@@ -1747,6 +1747,70 @@ export interface FamilyMapPrimary {
   short_address: string;
 }
 
+export type TreeNodeType =
+  | 'root'
+  | 'spouse'
+  | 'parent'
+  | 'child'
+  | 'sibling'
+  | 'extended'
+  | 'household_resident';
+
+export interface FamilyTreeNode {
+  elector_id: string;
+  full_name: string;
+  relative_name: string | null;
+  relative_type: string | null;
+  gender: string | null;
+  age: number | null;
+  booth_id: string;
+  booth_code: string;
+  booth_short: string;
+  serial_number: number;
+  house_no: string | null;
+  section_name: string | null;
+  short_address: string;
+  node_type: TreeNodeType;
+  proposed_relationship: string;
+  relationship_label: string;
+  evidence_category: EvidenceCategory;
+  evidence_explanation: string;
+  verification_status: RelationshipVerificationStatus;
+  confirmed_relationship: ConfirmedRelationshipType | null;
+  verification_id: string | null;
+  already_submitted: boolean;
+  is_different_booth: boolean;
+  depth: number;
+  discovery_path: string[];
+}
+
+export interface FamilyTreeEdge {
+  source_elector_id: string;
+  target_elector_id: string;
+  proposed_relationship: string;
+  relationship_label: string;
+  evidence_category: EvidenceCategory;
+  evidence_explanation: string;
+  is_direct_relationship: boolean;
+  discovery_depth: number;
+  verification_status: RelationshipVerificationStatus;
+}
+
+export interface FamilyTreeOut {
+  root_elector_id: string;
+  nodes: FamilyTreeNode[];
+  edges: FamilyTreeEdge[];
+  total_nodes: number;
+  total_edges: number;
+  direct_relationship_count: number;
+  indirect_relationship_count: number;
+  household_resident_count: number;
+  cross_booth_count: number;
+  authorized_booth_count: number;
+  discovery_depth: number;
+  has_more: boolean;
+}
+
 export interface FamilyMapResponse {
   primary: FamilyMapPrimary;
   possible_spouses: FamilyMapCandidate[];
@@ -1754,8 +1818,10 @@ export interface FamilyMapResponse {
   possible_parents: FamilyMapCandidate[];
   other_supported_relationships: FamilyMapCandidate[];
   household_residents: FamilyMapCandidate[];
+  tree?: FamilyTreeOut | null;
   dismissed_count: number;
   total_candidates: number;
   cross_booth_count: number;
   authorized_booth_count: number;
+  has_more?: boolean;
 }

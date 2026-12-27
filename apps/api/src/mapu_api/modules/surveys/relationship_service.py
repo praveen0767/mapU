@@ -1,14 +1,17 @@
-"""Evidence-based Family Relationship Mapping Engine.
+"""Evidence-based Multi-Generation Family Relationship Mapping Engine.
 
-Discovers possible spouse, children, parents, siblings, and household residents
-from authorized BoothElector master records without mutating voter data or
-assuming unverified matches are confirmed relationships or survey consent.
+Discovers possible spouse, parents, children, siblings, grandchildren, grandparents,
+and household residents from authorized BoothElector master records using bounded
+breadth-first traversal without mutating voter data or assuming unverified matches
+are confirmed relationships or survey consent.
 """
 
 from __future__ import annotations
 
 import re
 import unicodedata
+from collections import deque
+from dataclasses import dataclass
 from uuid import UUID
 
 from sqlalchemy import func, or_, select
@@ -29,9 +32,13 @@ from mapu_api.modules.surveys.family_schemas import (
     FamilyMapCandidateOut,
     FamilyMapOut,
     FamilyMapPrimaryOut,
+    FamilyTreeEdgeOut,
+    FamilyTreeNodeOut,
+    FamilyTreeOut,
     ProposedRelationshipType,
     RelationshipVerificationOut,
     RelationshipVerificationStatus,
+    TreeNodeType,
 )
 from mapu_api.modules.surveys.models import (
     ElectorRelationshipVerification,
@@ -121,9 +128,6 @@ def names_token_match(a: str, b: str) -> str | None:
     tb = b.split()
     if len(ta) < 2 or len(tb) < 2:
         return None
-    # Conservative token-subset match for middle-name insertion (e.g.
-    # "suresh bhanudas nhayaginkar" vs "suresh nhayaginkar"): requires same
-    # first and last tokens and one token list to be a strict subset of the other.
     if ta[0] == tb[0] and ta[-1] == tb[-1]:
         sa, sb = set(ta), set(tb)
         if sa.issubset(sb) or sb.issubset(sa):
@@ -204,15 +208,17 @@ def _sibling_label(gender: str | None) -> ProposedRelationshipType:
     return "possible_sibling"
 
 
-def _fetch_candidate_pool(
+def _fetch_frontier_candidates(
     db: Session,
     *,
     authorized_booths: set[UUID],
-    exclude_id: UUID,
+    exclude_ids: set[UUID],
     name_tokens: set[str],
     house_nos: set[str],
-    pool_limit: int = 300,
+    max_rows: int = 1200,
+    chunk_size: int = 400,
 ) -> list[tuple[BoothElector, Booth]]:
+    """Fetch bounded candidate pool in chunks without loading the full electoral roll."""
     conds = []
     norm_sql_name = func.replace(func.lower(BoothElector.full_name), "'", "")
     norm_sql_rel = func.replace(func.lower(func.coalesce(BoothElector.relative_name, "")), "'", "")
@@ -235,18 +241,34 @@ def _fetch_candidate_pool(
         conds.append(norm_sql_house.in_(sorted(house_nos)))
     if not conds:
         return []
-    return list(
-        db.execute(
+
+    results: list[tuple[BoothElector, Booth]] = []
+    offset = 0
+    while offset < max_rows:
+        batch_limit = min(chunk_size, max_rows - offset)
+        stmt = (
             select(BoothElector, Booth)
             .join(Booth, Booth.id == BoothElector.booth_id)
             .where(
                 BoothElector.booth_id.in_(authorized_booths),
-                BoothElector.id != exclude_id,
                 or_(*conds),
             )
-            .limit(pool_limit)
-        ).all()
-    )
+            .order_by(Booth.code.asc(), BoothElector.serial_number.asc())
+            .offset(offset)
+            .limit(batch_limit)
+        )
+        if exclude_ids and len(exclude_ids) <= 200:
+            stmt = stmt.where(~BoothElector.id.in_(exclude_ids))
+        batch = list(db.execute(stmt).all())
+        if not batch:
+            break
+        for be, booth in batch:
+            if be.id not in exclude_ids:
+                results.append((be, booth))
+        if len(batch) < batch_limit:
+            break
+        offset += len(batch)
+    return results
 
 
 def _household_flags(
@@ -267,64 +289,20 @@ def _household_flags(
     return False, False
 
 
-def _make_candidate_out(
-    *,
-    be: BoothElector,
-    booth: Booth,
-    primary_booth_id: UUID,
-    proposed: ProposedRelationshipType,
-    evidence_category: EvidenceCategory,
-    evidence_explanation: str,
-    reasons: list[str],
-    submitted_ids: set[UUID],
-    verif_map: dict[UUID, ElectorRelationshipVerification],
-    via_elector_id: UUID | None = None,
-    via_name: str | None = None,
-) -> FamilyMapCandidateOut:
-    verif = verif_map.get(be.id)
-    v_status: RelationshipVerificationStatus = "unverified"
-    confirmed_rel: ConfirmedRelationshipType | None = None
-    verified_at = None
-    verif_id = None
-    if verif is not None:
-        verif_id = verif.id
-        v_status = verif.verification_status  # type: ignore[assignment]
-        confirmed_rel = verif.confirmed_relationship  # type: ignore[assignment]
-        verified_at = verif.verified_at
-    return FamilyMapCandidateOut(
-        elector_id=be.id,
-        full_name=format_voter_name(be.full_name) or be.full_name,
-        relative_name=format_voter_name(be.relative_name) if be.relative_name else None,
-        relative_type=be.relative_type,
-        gender=be.gender,
-        age=be.age,
-        serial_number=be.serial_number,
-        booth_id=booth.id,
-        booth_code=booth.code,
-        booth_short=format_short_booth_address(
-            booth_code=booth.code, booth_name=booth.display_name
-        ),
-        house_no=be.house_no,
-        section_name=be.section_name,
-        short_address=format_short_elector_address(
-            house_no=be.house_no,
-            section_name=be.section_name,
-            full_address=be.address,
-        ),
-        proposed_relationship=proposed,
-        relationship_label=_REL_LABELS.get(proposed, proposed.replace("_", " ").title()),
-        evidence_category=evidence_category,
-        evidence_explanation=evidence_explanation,
-        match_reasons=reasons,
-        via_elector_id=via_elector_id,
-        via_name=via_name,
-        already_submitted=be.id in submitted_ids,
-        is_different_booth=booth.id != primary_booth_id,
-        verification_id=verif_id,
-        verification_status=v_status,
-        confirmed_relationship=confirmed_rel,
-        verified_at=verified_at,
-    )
+@dataclass
+class _DiscoveredNode:
+    be: BoothElector
+    booth: Booth
+    node_type: TreeNodeType
+    proposed: ProposedRelationshipType
+    evidence_category: EvidenceCategory
+    evidence_explanation: str
+    reasons: list[str]
+    depth: int
+    path: list[UUID]
+    via_elector_id: UUID | None = None
+    via_name: str | None = None
+    bucket: str = "other"  # spouse | child | parent | other | resident
 
 
 def _sort_candidates(items: list[FamilyMapCandidateOut]) -> list[FamilyMapCandidateOut]:
@@ -344,8 +322,10 @@ def discover_family_relationships(
     *,
     authorized_booths: set[UUID],
     primary_elector_id: UUID,
-    limit_per_group: int = 20,
+    limit_per_group: int | None = None,
     include_dismissed: bool = False,
+    max_depth: int = 3,
+    max_nodes: int = 200,
 ) -> FamilyMapOut:
     primary = db.get(BoothElector, primary_elector_id)
     if primary is None:
@@ -356,30 +336,279 @@ def discover_family_relationships(
     if primary_booth is None:
         raise AppError(404, "BOOTH_NOT_FOUND", "Primary voter booth not found.")
 
-    safe_limit = max(1, min(limit_per_group, 30))
-    p_name = normalize_elector_name(primary.full_name)
-    p_rel = normalize_elector_name(primary.relative_name)
-    p_rel_type = _normalize_rel_type(primary.relative_type)
-    p_house = normalize_house_number(primary.house_no)
-    p_section = _normalize_section(primary.section_name)
+    safe_depth = max(1, min(max_depth, 4))
+    safe_max_nodes = max(20, min(max_nodes, 500))
 
-    name_tokens: set[str] = set()
-    if p_name:
-        name_tokens.add(p_name.split()[0])
-    if p_rel:
-        name_tokens.add(p_rel.split()[0])
-    house_nos: set[str] = {p_house} if p_house else set()
+    discovered: dict[UUID, _DiscoveredNode] = {}
+    edges_raw: list[
+        tuple[UUID, UUID, ProposedRelationshipType, EvidenceCategory, str, bool, int]
+    ] = []
+    edge_keys: set[tuple[UUID, UUID, str]] = set()
+    has_more = False
 
-    pool = _fetch_candidate_pool(
-        db,
-        authorized_booths=authorized_booths,
-        exclude_id=primary.id,
-        name_tokens=name_tokens,
-        house_nos=house_nos,
-        pool_limit=300,
-    )
+    def _add_edge(
+        src: UUID,
+        dst: UUID,
+        rel: ProposedRelationshipType,
+        ev: EvidenceCategory,
+        expl: str,
+        is_direct: bool,
+        depth: int,
+    ) -> None:
+        key = (src, dst, rel)
+        if key in edge_keys:
+            return
+        edge_keys.add(key)
+        edges_raw.append((src, dst, rel, ev, expl, is_direct, depth))
 
-    cand_ids = list({be.id for be, _ in pool})
+    # Queue holds (anchor_be, anchor_booth, depth, path_from_root, anchor_node_type)
+    queue: deque[tuple[BoothElector, Booth, int, list[UUID], TreeNodeType]] = deque()
+    queue.append((primary, primary_booth, 0, [primary.id], "root"))
+    seen_anchors: set[UUID] = {primary.id}
+
+    while queue:
+        anchor_be, anchor_booth, depth, path, anchor_type = queue.popleft()
+        if depth >= safe_depth:
+            continue
+        if len(discovered) >= safe_max_nodes:
+            has_more = True
+            break
+
+        a_name = normalize_elector_name(anchor_be.full_name)
+        a_rel = normalize_elector_name(anchor_be.relative_name)
+        a_rel_type = _normalize_rel_type(anchor_be.relative_type)
+        a_house = normalize_house_number(anchor_be.house_no)
+        a_section = _normalize_section(anchor_be.section_name)
+
+        tokens: set[str] = set()
+        if a_name:
+            tokens.add(a_name.split()[0])
+        if a_rel:
+            tokens.add(a_rel.split()[0])
+        houses: set[str] = {a_house} if (depth == 0 and a_house) else set()
+
+        pool = _fetch_frontier_candidates(
+            db,
+            authorized_booths=authorized_booths,
+            exclude_ids={primary.id, anchor_be.id},
+            name_tokens=tokens,
+            house_nos=houses,
+            max_rows=1200,
+        )
+
+        # Deduplicate pool for this hop
+        seen_hop: set[UUID] = set()
+        hop_pool: list[tuple[BoothElector, Booth]] = []
+        for be, booth in pool:
+            if be.id in seen_hop or be.id == primary.id or be.id == anchor_be.id:
+                continue
+            seen_hop.add(be.id)
+            hop_pool.append((be, booth))
+
+        next_depth = depth + 1
+        anchor_display = format_voter_name(anchor_be.full_name) or anchor_be.full_name
+
+        for be, booth in hop_pool:
+            c_name = normalize_elector_name(be.full_name)
+            c_rel = normalize_elector_name(be.relative_name)
+            c_rel_type = _normalize_rel_type(be.relative_type)
+            c_gender = _normalize_gender(be.gender)
+            c_house = normalize_house_number(be.house_no)
+            c_section = _normalize_section(be.section_name)
+            same_hs, same_hb = _household_flags(
+                p_house=a_house,
+                p_section=a_section,
+                p_booth_id=anchor_booth.id,
+                c_house=c_house,
+                c_section=c_section,
+                c_booth_id=booth.id,
+            )
+            reasons: list[str] = []
+            if same_hs:
+                reasons.append("Same house number and section")
+            elif same_hb:
+                reasons.append("Same house number in same booth (section missing)")
+
+            m_c_rel_to_a = names_token_match(c_rel, a_name)
+            m_a_rel_to_c = names_token_match(a_rel, c_name)
+
+            matched_rel: ProposedRelationshipType | None = None
+            matched_ev: EvidenceCategory | None = None
+            matched_expl: str = ""
+            matched_node_type: TreeNodeType = "extended"
+            matched_bucket = "other"
+
+            # 1. Spouse (candidate lists anchor as Husband, OR anchor lists candidate as Husband)
+            if m_c_rel_to_a and c_rel_type == "husband":
+                matched_ev, matched_expl = classify_relationship_evidence(
+                    name_match=m_c_rel_to_a,
+                    has_explicit_rel_type=True,
+                    same_house_and_section=same_hs,
+                    same_house_same_booth_no_section=same_hb,
+                )
+                matched_rel = _spouse_label(c_gender)
+                reasons.insert(0, f"Electoral roll lists {anchor_display} as Husband")
+                matched_node_type = "spouse" if depth == 0 else "extended"
+                matched_bucket = "spouse" if depth == 0 else "other"
+            elif m_a_rel_to_c and a_rel_type == "husband":
+                matched_ev, matched_expl = classify_relationship_evidence(
+                    name_match=m_a_rel_to_c,
+                    has_explicit_rel_type=True,
+                    same_house_and_section=same_hs,
+                    same_house_same_booth_no_section=same_hb,
+                )
+                matched_rel = _spouse_label(c_gender)
+                reasons.insert(0, f"{anchor_display}'s electoral roll lists this person as Husband")
+                matched_node_type = "spouse" if depth == 0 else "extended"
+                matched_bucket = "spouse" if depth == 0 else "other"
+
+            # 2. Child (candidate lists anchor as Father or Mother)
+            elif m_c_rel_to_a and c_rel_type in ("father", "mother"):
+                matched_ev, matched_expl = classify_relationship_evidence(
+                    name_match=m_c_rel_to_a,
+                    has_explicit_rel_type=True,
+                    same_house_and_section=same_hs,
+                    same_house_same_booth_no_section=same_hb,
+                )
+                matched_rel = _child_label(c_gender)
+                reasons.insert(0, f"Electoral roll lists {anchor_display} as {c_rel_type.title()}")
+                if depth == 0:
+                    matched_node_type = "child"
+                    matched_bucket = "child"
+                elif anchor_type == "spouse":
+                    # Spouse-linked child goes into possible_children when household matches
+                    matched_node_type = "child"
+                    matched_bucket = "child" if (same_hs or same_hb) else "other"
+                else:
+                    matched_node_type = "extended"
+                    matched_bucket = "other"
+
+            # 3. Parent (anchor lists candidate as Father or Mother)
+            elif m_a_rel_to_c and a_rel_type in ("father", "mother"):
+                matched_ev, matched_expl = classify_relationship_evidence(
+                    name_match=m_a_rel_to_c,
+                    has_explicit_rel_type=True,
+                    same_house_and_section=same_hs,
+                    same_house_same_booth_no_section=same_hb,
+                )
+                matched_rel = (
+                    "father"
+                    if a_rel_type == "father"
+                    else ("mother" if a_rel_type == "mother" else "possible_parent")
+                )
+                reasons.insert(
+                    0,
+                    f"{anchor_display}'s electoral roll lists this person as {a_rel_type.title()}",
+                )
+                matched_node_type = "parent" if depth == 0 else "extended"
+                matched_bucket = "parent" if depth == 0 else "other"
+
+            # 4. Reciprocal relative-name match when relative_type is missing
+            elif (m_c_rel_to_a or m_a_rel_to_c) and (not c_rel_type or not a_rel_type):
+                matched_ev, matched_expl = classify_relationship_evidence(
+                    name_match=m_c_rel_to_a or m_a_rel_to_c,
+                    has_explicit_rel_type=False,
+                    same_house_and_section=same_hs,
+                    same_house_same_booth_no_section=same_hb,
+                )
+                matched_rel = "possible_relative"
+                reasons.insert(0, "Relative-name match without explicit relationship type")
+                matched_node_type = "extended"
+                matched_bucket = "other"
+
+            # 5. Depth 0 only: Siblings (shared parent + household), Parent's spouse (Mother), & Unverified residents
+            elif depth == 0:
+                if (
+                    a_rel
+                    and a_rel_type in ("father", "mother")
+                    and c_rel_type == a_rel_type
+                    and names_token_match(c_rel, a_rel)
+                    and (same_hs or same_hb)
+                ):
+                    matched_ev = "SUPPORTED_HOUSEHOLD_MATCH"
+                    matched_expl = f"Shares same recorded {a_rel_type.title()} name and matching household/section."
+                    matched_rel = _sibling_label(c_gender)
+                    reasons.insert(0, f"Shares recorded {a_rel_type.title()} name")
+                    matched_node_type = "sibling"
+                    matched_bucket = "other"
+                elif (
+                    a_rel
+                    and a_rel_type == "father"
+                    and c_rel_type == "husband"
+                    and names_token_match(c_rel, a_rel)
+                    and (same_hs or same_hb)
+                ):
+                    matched_ev = "SUPPORTED_HOUSEHOLD_MATCH"
+                    matched_expl = "Electoral roll lists primary voter's father as Husband with matching household/section."
+                    matched_rel = "mother"
+                    reasons.insert(0, "Husband matches primary voter's recorded Father")
+                    matched_node_type = "parent"
+                    matched_bucket = "parent"
+                elif same_hs or same_hb:
+                    matched_ev, matched_expl = classify_relationship_evidence(
+                        name_match=None,
+                        has_explicit_rel_type=bool(c_rel_type),
+                        same_house_and_section=same_hs,
+                        same_house_same_booth_no_section=same_hb,
+                    )
+                    matched_rel = "household_member"
+                    matched_node_type = "household_resident"
+                    matched_bucket = "resident"
+
+            if matched_rel is None or matched_ev is None:
+                continue
+
+            _add_edge(
+                anchor_be.id,
+                be.id,
+                matched_rel,
+                matched_ev,
+                matched_expl,
+                depth == 0 and matched_bucket != "resident",
+                next_depth,
+            )
+
+            existing_node = discovered.get(be.id)
+            should_promote = (
+                existing_node is not None
+                and existing_node.bucket == "resident"
+                and matched_bucket != "resident"
+            ) or (
+                existing_node is not None
+                and _EVIDENCE_RANK[matched_ev] < _EVIDENCE_RANK[existing_node.evidence_category]
+                and matched_bucket != "resident"
+            )
+
+            if existing_node is None or should_promote:
+                if existing_node is None and len(discovered) >= safe_max_nodes:
+                    has_more = True
+                    continue
+                new_path = [*path, be.id]
+                discovered[be.id] = _DiscoveredNode(
+                    be=be,
+                    booth=booth,
+                    node_type=matched_node_type,
+                    proposed=matched_rel,
+                    evidence_category=matched_ev,
+                    evidence_explanation=matched_expl,
+                    reasons=reasons,
+                    depth=next_depth,
+                    path=new_path,
+                    via_elector_id=anchor_be.id if depth > 0 else None,
+                    via_name=anchor_display if depth > 0 else None,
+                    bucket=matched_bucket,
+                )
+                # Only expand STRONG_SOURCE_MATCH or SUPPORTED_HOUSEHOLD_MATCH non-resident nodes
+                if (
+                    be.id not in seen_anchors
+                    and matched_bucket != "resident"
+                    and matched_ev in ("STRONG_SOURCE_MATCH", "SUPPORTED_HOUSEHOLD_MATCH")
+                ):
+                    seen_anchors.add(be.id)
+                    queue.append((be, booth, next_depth, new_path, matched_node_type))
+
+    # Batch-load submitted statuses & verification statuses
+    cand_ids = list(discovered.keys())
     submitted_ids: set[UUID] = set()
     verif_map: dict[UUID, ElectorRelationshipVerification] = {}
     if cand_ids:
@@ -404,396 +633,240 @@ def discover_family_relationships(
         )
         verif_map = {v.person_b_elector_id: v for v in verifs}
 
+    dismissed_count = 0
+    active_nodes: dict[UUID, _DiscoveredNode] = {}
+    for eid, node in discovered.items():
+        v = verif_map.get(eid)
+        if v is not None and v.verification_status == "dismissed" and not include_dismissed:
+            dismissed_count += 1
+            continue
+        active_nodes[eid] = node
+
     spouses: list[FamilyMapCandidateOut] = []
     children: list[FamilyMapCandidateOut] = []
     parents: list[FamilyMapCandidateOut] = []
     other_supported: list[FamilyMapCandidateOut] = []
     household_residents: list[FamilyMapCandidateOut] = []
+    tree_nodes: list[FamilyTreeNodeOut] = []
 
-    assigned_ids: set[UUID] = set()
-    discovered_spouses: list[tuple[UUID, str, str]] = []
-    dismissed_count = 0
+    primary_full_name = format_voter_name(primary.full_name) or primary.full_name
+    primary_rel_name = format_voter_name(primary.relative_name) if primary.relative_name else None
+    primary_booth_short = format_short_booth_address(
+        booth_code=primary_booth.code, booth_name=primary_booth.display_name
+    )
+    primary_short_addr = format_short_elector_address(
+        house_no=primary.house_no,
+        section_name=primary.section_name,
+        full_address=primary.address,
+    )
 
-    def _is_dismissed(eid: UUID) -> bool:
-        v = verif_map.get(eid)
-        return v is not None and v.verification_status == "dismissed"
-
-    # Pass 1: Direct relationships anchored on primary voter
-    seen_pool: set[UUID] = set()
-    unique_pool: list[tuple[BoothElector, Booth]] = []
-    for be, booth in pool:
-        if be.id in seen_pool or be.id == primary.id:
-            continue
-        seen_pool.add(be.id)
-        unique_pool.append((be, booth))
-
-    for be, booth in unique_pool:
-        c_name = normalize_elector_name(be.full_name)
-        c_rel = normalize_elector_name(be.relative_name)
-        c_rel_type = _normalize_rel_type(be.relative_type)
-        c_gender = _normalize_gender(be.gender)
-        c_house = normalize_house_number(be.house_no)
-        c_section = _normalize_section(be.section_name)
-        same_hs, same_hb = _household_flags(
-            p_house=p_house,
-            p_section=p_section,
-            p_booth_id=primary.booth_id,
-            c_house=c_house,
-            c_section=c_section,
-            c_booth_id=booth.id,
+    tree_nodes.append(
+        FamilyTreeNodeOut(
+            elector_id=primary.id,
+            full_name=primary_full_name,
+            relative_name=primary_rel_name,
+            relative_type=primary.relative_type,
+            gender=primary.gender,
+            age=primary.age,
+            booth_id=primary_booth.id,
+            booth_code=primary_booth.code,
+            booth_short=primary_booth_short,
+            serial_number=primary.serial_number,
+            house_no=primary.house_no,
+            section_name=primary.section_name,
+            short_address=primary_short_addr,
+            node_type="root",
+            proposed_relationship="self",
+            relationship_label="Primary Voter",
+            evidence_category="STRONG_SOURCE_MATCH",
+            evidence_explanation="Selected household anchor.",
+            verification_status="unverified",
+            depth=0,
+            discovery_path=[primary.id],
         )
-        reasons: list[str] = []
-        if same_hs:
-            reasons.append("Same house number and section")
-        elif same_hb:
-            reasons.append("Same house number in same booth (section missing)")
+    )
 
-        # A. Possible Spouse (candidate lists primary as Husband, OR primary lists candidate as Husband)
-        m_c_rel_to_p = names_token_match(c_rel, p_name)
-        m_p_rel_to_c = names_token_match(p_rel, c_name)
+    for eid, node in active_nodes.items():
+        be, booth = node.be, node.booth
+        verif = verif_map.get(eid)
+        v_status: RelationshipVerificationStatus = "unverified"
+        confirmed_rel: ConfirmedRelationshipType | None = None
+        verified_at = None
+        verif_id = None
+        if verif is not None:
+            verif_id = verif.id
+            v_status = verif.verification_status  # type: ignore[assignment]
+            confirmed_rel = verif.confirmed_relationship  # type: ignore[assignment]
+            verified_at = verif.verified_at
 
-        if m_c_rel_to_p and c_rel_type == "husband":
-            ev, expl = classify_relationship_evidence(
-                name_match=m_c_rel_to_p,
-                has_explicit_rel_type=True,
-                same_house_and_section=same_hs,
-                same_house_same_booth_no_section=same_hb,
+        full_name = format_voter_name(be.full_name) or be.full_name
+        rel_name = format_voter_name(be.relative_name) if be.relative_name else None
+        booth_short = format_short_booth_address(
+            booth_code=booth.code, booth_name=booth.display_name
+        )
+        short_addr = format_short_elector_address(
+            house_no=be.house_no, section_name=be.section_name, full_address=be.address
+        )
+        rel_label = _REL_LABELS.get(node.proposed, node.proposed.replace("_", " ").title())
+        is_sub = eid in submitted_ids
+        is_diff = booth.id != primary.booth_id
+
+        cand_out = FamilyMapCandidateOut(
+            elector_id=eid,
+            full_name=full_name,
+            relative_name=rel_name,
+            relative_type=be.relative_type,
+            gender=be.gender,
+            age=be.age,
+            serial_number=be.serial_number,
+            booth_id=booth.id,
+            booth_code=booth.code,
+            booth_short=booth_short,
+            house_no=be.house_no,
+            section_name=be.section_name,
+            short_address=short_addr,
+            proposed_relationship=node.proposed,
+            relationship_label=rel_label,
+            evidence_category=node.evidence_category,
+            evidence_explanation=node.evidence_explanation,
+            match_reasons=node.reasons,
+            via_elector_id=node.via_elector_id,
+            via_name=node.via_name,
+            already_submitted=is_sub,
+            is_different_booth=is_diff,
+            verification_id=verif_id,
+            verification_status=v_status,
+            confirmed_relationship=confirmed_rel,
+            verified_at=verified_at,
+        )
+        if node.bucket == "spouse":
+            spouses.append(cand_out)
+        elif node.bucket == "child":
+            children.append(cand_out)
+        elif node.bucket == "parent":
+            parents.append(cand_out)
+        elif node.bucket == "resident":
+            household_residents.append(cand_out)
+        else:
+            other_supported.append(cand_out)
+
+        tree_nodes.append(
+            FamilyTreeNodeOut(
+                elector_id=eid,
+                full_name=full_name,
+                relative_name=rel_name,
+                relative_type=be.relative_type,
+                gender=be.gender,
+                age=be.age,
+                booth_id=booth.id,
+                booth_code=booth.code,
+                booth_short=booth_short,
+                serial_number=be.serial_number,
+                house_no=be.house_no,
+                section_name=be.section_name,
+                short_address=short_addr,
+                node_type=node.node_type,
+                proposed_relationship=node.proposed,
+                relationship_label=rel_label,
+                evidence_category=node.evidence_category,
+                evidence_explanation=node.evidence_explanation,
+                verification_status=v_status,
+                confirmed_relationship=confirmed_rel,
+                verification_id=verif_id,
+                already_submitted=is_sub,
+                is_different_booth=is_diff,
+                depth=node.depth,
+                discovery_path=node.path,
             )
-            r_list = ["Electoral roll lists primary voter as Husband", *reasons]
-            if _is_dismissed(be.id) and not include_dismissed:
-                dismissed_count += 1
-                assigned_ids.add(be.id)
-                continue
-            item = _make_candidate_out(
-                be=be,
-                booth=booth,
-                primary_booth_id=primary.booth_id,
-                proposed=_spouse_label(c_gender),
+        )
+
+    spouses_s = _sort_candidates(spouses)
+    children_s = _sort_candidates(children)
+    parents_s = _sort_candidates(parents)
+    other_s = _sort_candidates(other_supported)
+    residents_s = _sort_candidates(household_residents)
+    if limit_per_group is not None:
+        spouses_s = spouses_s[:limit_per_group]
+        children_s = children_s[:limit_per_group]
+        parents_s = parents_s[:limit_per_group]
+        other_s = other_s[:limit_per_group]
+        residents_s = residents_s[:limit_per_group]
+
+    visible_ids = {primary.id} | set(active_nodes.keys())
+    tree_edges: list[FamilyTreeEdgeOut] = []
+    for src, dst, rel, ev, expl, is_direct, edepth in edges_raw:
+        if src not in visible_ids or dst not in visible_ids:
+            continue
+        verif = verif_map.get(dst)
+        tree_edges.append(
+            FamilyTreeEdgeOut(
+                source_elector_id=src,
+                target_elector_id=dst,
+                proposed_relationship=rel,
+                relationship_label=_REL_LABELS.get(rel, rel.replace("_", " ").title()),
                 evidence_category=ev,
                 evidence_explanation=expl,
-                reasons=r_list,
-                submitted_ids=submitted_ids,
-                verif_map=verif_map,
+                is_direct_relationship=is_direct,
+                discovery_depth=edepth,
+                verification_status=(
+                    verif.verification_status if verif else "unverified"  # type: ignore[arg-type]
+                ),
             )
-            spouses.append(item)
-            assigned_ids.add(be.id)
-            if ev == "STRONG_SOURCE_MATCH":
-                discovered_spouses.append((be.id, item.full_name, c_name))
-            continue
-
-        if m_p_rel_to_c and p_rel_type == "husband":
-            ev, expl = classify_relationship_evidence(
-                name_match=m_p_rel_to_c,
-                has_explicit_rel_type=True,
-                same_house_and_section=same_hs,
-                same_house_same_booth_no_section=same_hb,
-            )
-            r_list = ["Primary voter's electoral roll lists this person as Husband", *reasons]
-            if _is_dismissed(be.id) and not include_dismissed:
-                dismissed_count += 1
-                assigned_ids.add(be.id)
-                continue
-            item = _make_candidate_out(
-                be=be,
-                booth=booth,
-                primary_booth_id=primary.booth_id,
-                proposed=_spouse_label(c_gender),
-                evidence_category=ev,
-                evidence_explanation=expl,
-                reasons=r_list,
-                submitted_ids=submitted_ids,
-                verif_map=verif_map,
-            )
-            spouses.append(item)
-            assigned_ids.add(be.id)
-            if ev == "STRONG_SOURCE_MATCH":
-                discovered_spouses.append((be.id, item.full_name, c_name))
-            continue
-
-        # B. Possible Children (candidate lists primary as Father or Mother)
-        if m_c_rel_to_p and c_rel_type in ("father", "mother"):
-            ev, expl = classify_relationship_evidence(
-                name_match=m_c_rel_to_p,
-                has_explicit_rel_type=True,
-                same_house_and_section=same_hs,
-                same_house_same_booth_no_section=same_hb,
-            )
-            r_list = [
-                f"Electoral roll lists primary voter as {c_rel_type.title()}",
-                *reasons,
-            ]
-            if _is_dismissed(be.id) and not include_dismissed:
-                dismissed_count += 1
-                assigned_ids.add(be.id)
-                continue
-            children.append(
-                _make_candidate_out(
-                    be=be,
-                    booth=booth,
-                    primary_booth_id=primary.booth_id,
-                    proposed=_child_label(c_gender),
-                    evidence_category=ev,
-                    evidence_explanation=expl,
-                    reasons=r_list,
-                    submitted_ids=submitted_ids,
-                    verif_map=verif_map,
-                )
-            )
-            assigned_ids.add(be.id)
-            continue
-
-        # C. Possible Parents (primary lists candidate as Father or Mother)
-        if m_p_rel_to_c and p_rel_type in ("father", "mother"):
-            ev, expl = classify_relationship_evidence(
-                name_match=m_p_rel_to_c,
-                has_explicit_rel_type=True,
-                same_house_and_section=same_hs,
-                same_house_same_booth_no_section=same_hb,
-            )
-            parent_rel: ProposedRelationshipType = (
-                "father"
-                if p_rel_type == "father"
-                else ("mother" if p_rel_type == "mother" else "possible_parent")
-            )
-            r_list = [
-                f"Primary voter's electoral roll lists this person as {p_rel_type.title()}",
-                *reasons,
-            ]
-            if _is_dismissed(be.id) and not include_dismissed:
-                dismissed_count += 1
-                assigned_ids.add(be.id)
-                continue
-            parents.append(
-                _make_candidate_out(
-                    be=be,
-                    booth=booth,
-                    primary_booth_id=primary.booth_id,
-                    proposed=parent_rel,
-                    evidence_category=ev,
-                    evidence_explanation=expl,
-                    reasons=r_list,
-                    submitted_ids=submitted_ids,
-                    verif_map=verif_map,
-                )
-            )
-            assigned_ids.add(be.id)
-            continue
-
-        # D. Reciprocal relative-name match when relative_type is missing
-        if (m_c_rel_to_p or m_p_rel_to_c) and (not c_rel_type or not p_rel_type):
-            ev, expl = classify_relationship_evidence(
-                name_match=m_c_rel_to_p or m_p_rel_to_c,
-                has_explicit_rel_type=False,
-                same_house_and_section=same_hs,
-                same_house_same_booth_no_section=same_hb,
-            )
-            r_list = ["Relative-name match without explicit relationship type", *reasons]
-            if _is_dismissed(be.id) and not include_dismissed:
-                dismissed_count += 1
-                assigned_ids.add(be.id)
-                continue
-            other_supported.append(
-                _make_candidate_out(
-                    be=be,
-                    booth=booth,
-                    primary_booth_id=primary.booth_id,
-                    proposed="possible_relative",
-                    evidence_category=ev,
-                    evidence_explanation=expl,
-                    reasons=r_list,
-                    submitted_ids=submitted_ids,
-                    verif_map=verif_map,
-                )
-            )
-            assigned_ids.add(be.id)
-
-    # Pass 2: Spouse-linked children, siblings (shared parent + household), parent's spouse, & household residents
-    for be, booth in unique_pool:
-        if be.id in assigned_ids:
-            continue
-        c_name = normalize_elector_name(be.full_name)
-        c_rel = normalize_elector_name(be.relative_name)
-        c_rel_type = _normalize_rel_type(be.relative_type)
-        c_gender = _normalize_gender(be.gender)
-        c_house = normalize_house_number(be.house_no)
-        c_section = _normalize_section(be.section_name)
-        same_hs, same_hb = _household_flags(
-            p_house=p_house,
-            p_section=p_section,
-            p_booth_id=primary.booth_id,
-            c_house=c_house,
-            c_section=c_section,
-            c_booth_id=booth.id,
         )
-        reasons = []
-        if same_hs:
-            reasons.append("Same house number and section")
-        elif same_hb:
-            reasons.append("Same house number in same booth (section missing)")
-
-        # Spouse-linked child (when candidate lists a strongly discovered spouse as Father/Mother)
-        matched_spouse = None
-        for sp_id, sp_disp, sp_norm in discovered_spouses:
-            if c_rel_type in ("father", "mother") and names_token_match(c_rel, sp_norm):
-                matched_spouse = (sp_id, sp_disp)
-                break
-        if matched_spouse is not None and (same_hs or same_hb):
-            if _is_dismissed(be.id) and not include_dismissed:
-                dismissed_count += 1
-                assigned_ids.add(be.id)
-                continue
-            children.append(
-                _make_candidate_out(
-                    be=be,
-                    booth=booth,
-                    primary_booth_id=primary.booth_id,
-                    proposed=_child_label(c_gender),
-                    evidence_category="SUPPORTED_HOUSEHOLD_MATCH",
-                    evidence_explanation=f"Electoral roll lists discovered spouse ({matched_spouse[1]}) as {c_rel_type.title()} with matching household/section.",
-                    reasons=[
-                        f"Linked via discovered spouse ({matched_spouse[1]})",
-                        *reasons,
-                    ],
-                    submitted_ids=submitted_ids,
-                    verif_map=verif_map,
-                    via_elector_id=matched_spouse[0],
-                    via_name=matched_spouse[1],
-                )
-            )
-            assigned_ids.add(be.id)
-            continue
-
-        # Possible sibling: shares exact normalized parent name AND same house/section
-        if (
-            p_rel
-            and p_rel_type in ("father", "mother")
-            and c_rel_type == p_rel_type
-            and names_token_match(c_rel, p_rel)
-            and (same_hs or same_hb)
-        ):
-            if _is_dismissed(be.id) and not include_dismissed:
-                dismissed_count += 1
-                assigned_ids.add(be.id)
-                continue
-            other_supported.append(
-                _make_candidate_out(
-                    be=be,
-                    booth=booth,
-                    primary_booth_id=primary.booth_id,
-                    proposed=_sibling_label(c_gender),
-                    evidence_category="SUPPORTED_HOUSEHOLD_MATCH",
-                    evidence_explanation=f"Shares same recorded {p_rel_type.title()} name and matching household/section.",
-                    reasons=[
-                        f"Shares recorded {p_rel_type.title()} name",
-                        *reasons,
-                    ],
-                    submitted_ids=submitted_ids,
-                    verif_map=verif_map,
-                )
-            )
-            assigned_ids.add(be.id)
-            continue
-
-        # Possible mother (via primary's father) in same household
-        if (
-            p_rel
-            and p_rel_type == "father"
-            and c_rel_type == "husband"
-            and names_token_match(c_rel, p_rel)
-            and (same_hs or same_hb)
-        ):
-            if _is_dismissed(be.id) and not include_dismissed:
-                dismissed_count += 1
-                assigned_ids.add(be.id)
-                continue
-            parents.append(
-                _make_candidate_out(
-                    be=be,
-                    booth=booth,
-                    primary_booth_id=primary.booth_id,
-                    proposed="mother",
-                    evidence_category="SUPPORTED_HOUSEHOLD_MATCH",
-                    evidence_explanation="Electoral roll lists primary voter's father as Husband with matching household/section.",
-                    reasons=[
-                        "Husband matches primary voter's recorded Father",
-                        *reasons,
-                    ],
-                    submitted_ids=submitted_ids,
-                    verif_map=verif_map,
-                )
-            )
-            assigned_ids.add(be.id)
-            continue
-
-        # Separate unverified household residents (same house + section, no direct rel match)
-        if same_hs or same_hb:
-            if _is_dismissed(be.id) and not include_dismissed:
-                dismissed_count += 1
-                assigned_ids.add(be.id)
-                continue
-            ev, expl = classify_relationship_evidence(
-                name_match=None,
-                has_explicit_rel_type=bool(c_rel_type),
-                same_house_and_section=same_hs,
-                same_house_same_booth_no_section=same_hb,
-            )
-            household_residents.append(
-                _make_candidate_out(
-                    be=be,
-                    booth=booth,
-                    primary_booth_id=primary.booth_id,
-                    proposed="household_member",
-                    evidence_category=ev,
-                    evidence_explanation=expl,
-                    reasons=reasons,
-                    submitted_ids=submitted_ids,
-                    verif_map=verif_map,
-                )
-            )
-            assigned_ids.add(be.id)
-
-    spouses_s = _sort_candidates(spouses)[:safe_limit]
-    children_s = _sort_candidates(children)[:safe_limit]
-    parents_s = _sort_candidates(parents)[:safe_limit]
-    other_s = _sort_candidates(other_supported)[:safe_limit]
-    residents_s = _sort_candidates(household_residents)[:safe_limit]
 
     all_items = [*spouses_s, *children_s, *parents_s, *other_s, *residents_s]
     cross_booth_count = sum(1 for item in all_items if item.is_different_booth)
+    direct_count = sum(1 for n in active_nodes.values() if n.depth == 1 and n.bucket != "resident")
+    indirect_count = sum(1 for n in active_nodes.values() if n.depth > 1 and n.bucket != "resident")
+    resident_count = sum(1 for n in active_nodes.values() if n.bucket == "resident")
+
+    tree_nodes_sorted = sorted(
+        tree_nodes,
+        key=lambda n: (n.depth, 1 if n.is_different_booth else 0, n.booth_code, n.serial_number),
+    )
+
+    tree = FamilyTreeOut(
+        root_elector_id=primary.id,
+        nodes=tree_nodes_sorted,
+        edges=tree_edges,
+        total_nodes=len(tree_nodes_sorted),
+        total_edges=len(tree_edges),
+        direct_relationship_count=direct_count,
+        indirect_relationship_count=indirect_count,
+        household_resident_count=resident_count,
+        cross_booth_count=cross_booth_count,
+        authorized_booth_count=len(authorized_booths),
+        discovery_depth=safe_depth,
+        has_more=has_more,
+    )
 
     return FamilyMapOut(
         primary=FamilyMapPrimaryOut(
             elector_id=primary.id,
-            full_name=format_voter_name(primary.full_name) or primary.full_name,
-            relative_name=format_voter_name(primary.relative_name)
-            if primary.relative_name
-            else None,
+            full_name=primary_full_name,
+            relative_name=primary_rel_name,
             relative_type=primary.relative_type,
             gender=primary.gender,
             age=primary.age,
             serial_number=primary.serial_number,
             booth_id=primary_booth.id,
             booth_code=primary_booth.code,
-            booth_short=format_short_booth_address(
-                booth_code=primary_booth.code, booth_name=primary_booth.display_name
-            ),
+            booth_short=primary_booth_short,
             house_no=primary.house_no,
             section_name=primary.section_name,
-            short_address=format_short_elector_address(
-                house_no=primary.house_no,
-                section_name=primary.section_name,
-                full_address=primary.address,
-            ),
+            short_address=primary_short_addr,
         ),
         possible_spouses=spouses_s,
         possible_children=children_s,
         possible_parents=parents_s,
         other_supported_relationships=other_s,
         household_residents=residents_s,
+        tree=tree,
         dismissed_count=dismissed_count,
         total_candidates=len(all_items),
         cross_booth_count=cross_booth_count,
         authorized_booth_count=len(authorized_booths),
+        has_more=has_more,
     )
 
 

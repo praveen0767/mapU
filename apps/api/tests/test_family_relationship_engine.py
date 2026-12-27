@@ -364,3 +364,157 @@ def test_family_map_spouse_children_cross_booth_isolation_and_verification(db_se
         )
     ).all()
     assert len(consented_links) == 0
+
+
+def test_multi_generation_bfs_tree_grandparents_grandchildren_and_pagination(db_session: Session):
+    suffix = uuid4().hex[:6]
+    const = Constituency(code=f"AC-MG-{suffix}", name="MultiGen Test AC", status="active")
+    db_session.add(const)
+    db_session.flush()
+
+    b40 = Booth(
+        constituency_id=const.id,
+        code=f"MG01-040-{suffix}",
+        display_name="Booth 40",
+        status="active",
+    )
+    b39 = Booth(
+        constituency_id=const.id,
+        code=f"MG01-039-{suffix}",
+        display_name="Booth 39",
+        status="active",
+    )
+    db_session.add_all([b40, b39])
+    db_session.flush()
+
+    authorized = {b40.id, b39.id}
+
+    # Level 1 Parent & Level 2 Grandparent
+    grandpa = _elector(
+        db_session,
+        booth_id=b40.id,
+        serial=1,
+        name="Bhanudas Nhayaginkar",
+        rel_name="Vishnu Nhayaginkar",
+        rel_type="Father",
+        gender="Male",
+        age=92,
+        house_no="1A",
+        section_name="Chawdewada",
+    )
+    father = _elector(
+        db_session,
+        booth_id=b40.id,
+        serial=2,
+        name="Suresh Nhayaginkar",
+        rel_name="Bhanudas Nhayaginkar",
+        rel_type="Father",
+        gender="Male",
+        age=68,
+        house_no="1A",
+        section_name="Chawdewada",
+    )
+    # Primary anchor = Aniket (Depth 0)
+    aniket = _elector(
+        db_session,
+        booth_id=b40.id,
+        serial=3,
+        name="Aniket Nhayaginkar",
+        rel_name="Suresh Nhayaginkar",
+        rel_type="Father",
+        gender="Male",
+        age=38,
+        house_no="1A",
+        section_name="Chawdewada",
+    )
+    # Sibling of Aniket (shared Father)
+    sibling = _elector(
+        db_session,
+        booth_id=b40.id,
+        serial=4,
+        name="Tanvi Nhayaginkar",
+        rel_name="Suresh Nhayaginkar",
+        rel_type="Father",
+        gender="Female",
+        age=35,
+        house_no="1A",
+        section_name="Chawdewada",
+    )
+    # Child of Aniket (Depth 1)
+    son = _elector(
+        db_session,
+        booth_id=b39.id,
+        serial=5,
+        name="Aarav Nhayaginkar",
+        rel_name="Aniket Nhayaginkar",
+        rel_type="Father",
+        gender="Male",
+        age=22,
+        house_no="1A",
+        section_name="Chawdewada",
+    )
+    # Grandchild of Aniket via Aarav (Depth 2)
+    grandchild = _elector(
+        db_session,
+        booth_id=b39.id,
+        serial=6,
+        name="Vivaan Nhayaginkar",
+        rel_name="Aarav Nhayaginkar",
+        rel_type="Father",
+        gender="Male",
+        age=19,
+        house_no="1A",
+        section_name="Chawdewada",
+    )
+    # Also add 24 household residents in same house/section to verify >20 are returned
+    for idx in range(10, 34):
+        _elector(
+            db_session,
+            booth_id=b40.id,
+            serial=idx,
+            name=f"Resident {idx} Naik",
+            rel_name=f"Parent {idx} Naik",
+            rel_type="Father",
+            gender="Male",
+            age=40,
+            house_no="1A",
+            section_name="Chawdewada",
+        )
+    db_session.flush()
+
+    fmap = discover_family_relationships(
+        db_session,
+        authorized_booths=authorized,
+        primary_elector_id=aniket.id,
+        max_depth=3,
+        max_nodes=200,
+    )
+    assert fmap.tree is not None
+    assert fmap.has_more is False
+    node_by_id = {n.elector_id: n for n in fmap.tree.nodes}
+
+    # Unique nodes (no duplicates)
+    assert len(fmap.tree.nodes) == len(node_by_id)
+    assert node_by_id[aniket.id].depth == 0
+    assert node_by_id[father.id].depth == 1
+    assert node_by_id[sibling.id].depth in (1, 2)
+    assert node_by_id[son.id].depth == 1
+    assert node_by_id[son.id].booth_code == b39.code
+    assert node_by_id[grandpa.id].depth == 2
+    assert node_by_id[grandchild.id].depth == 2
+    assert node_by_id[grandchild.id].discovery_path == [aniket.id, son.id, grandchild.id]
+
+    # >20 household residents NOT silently truncated
+    assert len(fmap.household_residents) == 24
+
+    # Test max_nodes safety limit triggers has_more=True
+    limited = discover_family_relationships(
+        db_session,
+        authorized_booths=authorized,
+        primary_elector_id=aniket.id,
+        max_depth=3,
+        max_nodes=20,
+    )
+    assert limited.has_more is True
+    assert limited.tree is not None
+    assert limited.tree.has_more is True

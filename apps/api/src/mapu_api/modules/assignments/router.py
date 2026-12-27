@@ -357,7 +357,9 @@ def get_my_elector_household_suggestions(
 )
 def get_my_elector_family_map(
     elector_id: UUID,
-    limit_per_group: int = Query(default=20, ge=1, le=30),
+    limit_per_group: int | None = Query(default=None, ge=1, le=200),
+    max_depth: int = Query(default=3, ge=1, le=4),
+    max_nodes: int = Query(default=200, ge=20, le=500),
     include_dismissed: bool = Query(default=False),
     auth: AuthContext = Depends(require_permission(PERM_VISITS_WRITE_OWN)),
     db: Session = Depends(get_db),
@@ -369,6 +371,8 @@ def get_my_elector_family_map(
         primary_elector_id=elector_id,
         limit_per_group=limit_per_group,
         include_dismissed=include_dismissed,
+        max_depth=max_depth,
+        max_nodes=max_nodes,
     )
 
 
