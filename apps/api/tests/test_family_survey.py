@@ -601,3 +601,117 @@ def test_duplicate_member_rejected_in_same_family(db_session: Session):
             ),
         )
     assert exc.value.code == "DUPLICATE_FAMILY_MEMBER"
+
+
+def test_booths_37_to_41_search_normalization_and_booth_42_isolation(db_session: Session):
+    const = Constituency(
+        code=f"AC-{uuid4().hex[:6]}",
+        name="Mandrem Search Test",
+        status="active",
+    )
+    db_session.add(const)
+    db_session.flush()
+
+    booths = {}
+    for num in (37, 38, 39, 40, 41, 42):
+        b = Booth(
+            constituency_id=const.id,
+            code=f"AC01-0{num}-{uuid4().hex[:4]}",
+            display_name=f"Booth {num}",
+            status="active",
+        )
+        db_session.add(b)
+        booths[num] = b
+    db_session.flush()
+
+    e37 = BoothElector(
+        booth_id=booths[37].id,
+        serial_number=11,
+        full_name="Voter ThirtySeven",
+        address="A",
+        availability_status="available",
+        is_synthetic=True,
+    )
+    e38 = BoothElector(
+        booth_id=booths[38].id,
+        serial_number=22,
+        full_name="Anthony D'Souza",
+        address="B",
+        availability_status="available",
+        is_synthetic=True,
+    )
+    e39 = BoothElector(
+        booth_id=booths[39].id,
+        serial_number=33,
+        full_name="Voter ThirtyNine",
+        address="C",
+        availability_status="available",
+        is_synthetic=True,
+    )
+    e40 = BoothElector(
+        booth_id=booths[40].id,
+        serial_number=2,
+        full_name="Subhadra Shridhar Nhaiginkar",
+        address="D",
+        availability_status="available",
+        is_synthetic=True,
+    )
+    e41 = BoothElector(
+        booth_id=booths[41].id,
+        serial_number=410,
+        full_name="Voter FortyOne",
+        address="E",
+        availability_status="available",
+        is_synthetic=True,
+    )
+    e42 = BoothElector(
+        booth_id=booths[42].id,
+        serial_number=55,
+        full_name="Hidden Booth42 Voter",
+        address="F",
+        availability_status="available",
+        is_synthetic=True,
+    )
+    db_session.add_all([e37, e38, e39, e40, e41, e42])
+    db_session.flush()
+
+    auth_37_41 = {booths[37].id, booths[38].id, booths[39].id, booths[40].id, booths[41].id}
+
+    assert any(
+        r.elector_id == e37.id
+        for r in search_electors_for_family(
+            db_session, authorized_booths=auth_37_41, q="ThirtySeven"
+        )
+    )
+    assert any(
+        r.elector_id == e38.id
+        for r in search_electors_for_family(db_session, authorized_booths=auth_37_41, q="dsouza")
+    )
+    assert any(
+        r.elector_id == e39.id
+        for r in search_electors_for_family(
+            db_session, authorized_booths=auth_37_41, q="ThirtyNine"
+        )
+    )
+    assert any(
+        r.elector_id == e40.id
+        for r in search_electors_for_family(
+            db_session, authorized_booths=auth_37_41, q="Subhadra Shridhar"
+        )
+    )
+    assert any(
+        r.elector_id == e40.id
+        for r in search_electors_for_family(db_session, authorized_booths=auth_37_41, q="2")
+    )
+    assert any(
+        r.elector_id == e41.id
+        for r in search_electors_for_family(db_session, authorized_booths=auth_37_41, q="41")
+    )
+
+    # Booth 42 is outside authorization and must NEVER be returned
+    assert (
+        search_electors_for_family(db_session, authorized_booths=auth_37_41, q="Hidden Booth42")
+        == []
+    )
+    # Empty scope must return []
+    assert search_electors_for_family(db_session, authorized_booths=set(), q="Subhadra") == []

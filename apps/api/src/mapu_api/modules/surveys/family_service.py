@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
-from sqlalchemy import String, and_, cast, delete, or_, select
+from sqlalchemy import String, and_, cast, delete, func, or_, select
 from sqlalchemy.orm import Session, aliased, selectinload
 
 from mapu_api.core.errors import AppError
@@ -106,12 +106,16 @@ def search_electors_for_family(
         )
     elif tokens:
         token_filters = []
+        norm_name = func.replace(func.lower(BoothElector.full_name), "'", "")
+        norm_rel = func.replace(func.lower(func.coalesce(BoothElector.relative_name, "")), "'", "")
         for tok in tokens:
             pattern = f"%{tok}%"
             token_filters.append(
                 or_(
                     BoothElector.full_name.ilike(pattern),
+                    norm_name.ilike(pattern),
                     BoothElector.relative_name.ilike(pattern),
+                    norm_rel.ilike(pattern),
                     BoothElector.epic_no.ilike(pattern),
                     cast(BoothElector.serial_number, String).ilike(pattern),
                 )

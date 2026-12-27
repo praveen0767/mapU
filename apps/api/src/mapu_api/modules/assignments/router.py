@@ -1,7 +1,7 @@
 from datetime import date
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, Query, Request
+from fastapi import APIRouter, Depends, Header, Query, Request, Response
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -269,6 +269,7 @@ def start_my_booth_interview(
 
 @router.get("/me/electors/search", response_model=list[ElectorSearchItemOut])
 def search_my_electors(
+    response: Response,
     q: str = Query(default="", max_length=120),
     booth_id: UUID | None = Query(default=None),
     limit: int = Query(default=20, ge=1, le=20),
@@ -276,6 +277,7 @@ def search_my_electors(
     db: Session = Depends(get_db),
 ) -> list[ElectorSearchItemOut]:
     allowed_booths = get_authorized_booth_ids(db, auth)
+    response.headers["X-Authorized-Booths-Count"] = str(len(allowed_booths))
     return search_electors_for_family(
         db,
         authorized_booths=allowed_booths,

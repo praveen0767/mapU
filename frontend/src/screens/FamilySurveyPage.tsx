@@ -130,6 +130,8 @@ export function FamilySurveyPage() {
   const [primaryQuery, setPrimaryQuery] = useState('');
   const [primaryResults, setPrimaryResults] = useState<ElectorSearchItem[]>([]);
   const [searchingPrimary, setSearchingPrimary] = useState(false);
+  const [primarySearchError, setPrimarySearchError] = useState<string | null>(null);
+  const [assignedBoothCount, setAssignedBoothCount] = useState<number | null>(null);
   const [selectedPrimary, setSelectedPrimary] = useState<ElectorSearchItem | null>(null);
   const [consentGranted, setConsentGranted] = useState(false);
   const [starting, setStarting] = useState(false);
@@ -300,14 +302,26 @@ export function FamilySurveyPage() {
       return;
     }
     setSearchingPrimary(true);
+    setPrimarySearchError(null);
     primaryTimerRef.current = setTimeout(async () => {
       try {
         const items = await apiRequest<ElectorSearchItem[]>(
           `/me/electors/search?q=${encodeURIComponent(trimmed)}&limit=20`
         );
         setPrimaryResults(items);
+        if (items.length === 0 && assignedBoothCount === null) {
+          try {
+            const booths = await apiRequest<Array<{ booth_id: string }>>('/me/booths');
+            setAssignedBoothCount(booths.length);
+          } catch {
+            // ignore
+          }
+        }
       } catch (err) {
-        setError(err instanceof ApiError ? err.message : 'Voter search failed.');
+        setPrimaryResults([]);
+        setPrimarySearchError(
+          err instanceof ApiError ? err.message : 'Unable to search voters. Check connection.'
+        );
       } finally {
         setSearchingPrimary(false);
       }
@@ -698,11 +712,25 @@ export function FamilySurveyPage() {
                 </div>
               )}
 
-              {!searchingPrimary && primaryQuery.trim() && primaryResults.length === 0 && (
-                <div className="text-xs text-mapu-muted py-2">
-                  No matching voter found in your assigned booths.
+              {primarySearchError && (
+                <div
+                  role="alert"
+                  className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800"
+                >
+                  {primarySearchError}
                 </div>
               )}
+
+              {!searchingPrimary &&
+                !primarySearchError &&
+                primaryQuery.trim() &&
+                primaryResults.length === 0 && (
+                  <div className="text-xs text-mapu-muted py-2">
+                    {assignedBoothCount === 0
+                      ? 'No polling booths are currently assigned to your account. Contact your coordinator.'
+                      : 'No matching voter found in your assigned booths. If the voter belongs to another booth, it is outside your authorised scope.'}
+                  </div>
+                )}
 
               {primaryResults.length > 0 && !selectedPrimary && (
                 <div className="divide-y divide-mapu-border rounded-xl border border-mapu-border overflow-hidden max-h-80 overflow-y-auto">
