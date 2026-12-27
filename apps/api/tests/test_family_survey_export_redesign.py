@@ -20,7 +20,6 @@ from mapu_api.modules.surveys.family_service import (
     save_family_members_and_survey,
     start_family_interview,
 )
-from tests.test_family_survey import _seed_family_fixture
 
 EXPECTED_HEADERS = [
     "Booth",
@@ -35,9 +34,11 @@ EXPECTED_HEADERS = [
 ]
 
 
-def test_voter_level_excel_export_headers_order_relative_and_privacy(db_session: Session):
-    booth_37, booth_38, booth_99, surveyor, electors_37, e38, _e99 = _seed_family_fixture(
-        db_session, elector_count=8
+def test_voter_level_excel_export_headers_order_relative_and_privacy(
+    db_session: Session, seed_family_fixture
+):
+    booth_37, booth_38, booth_99, surveyor, electors_37, e38, _e99 = seed_family_fixture(
+        elector_count=8
     )
     # Populate relative_name and relative_type on primary and cross-booth member; leave one missing
     electors_37[0].relative_name = "Suresh Parsekar"
