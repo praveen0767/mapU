@@ -20,6 +20,7 @@ import {
   Users,
 } from 'lucide-react';
 import { apiRequest, ApiError } from '../api/client';
+import { useAuth } from '../context/AuthContext';
 import { SurveyorMobileShell } from '../components/surveyor/SurveyorMobileShell';
 import {
   getPendingFamilySubmission,
@@ -122,6 +123,7 @@ function makeIdempotencyKey(visitId: string): string {
 }
 
 export function FamilySurveyPage() {
+  const { user, loading: authLoading, refreshSession } = useAuth();
   const searchParams = useSearchParams();
   const initialVisitId = searchParams?.get('visitId') || null;
   const initialElectorId = searchParams?.get('electorId') || null;
@@ -268,6 +270,7 @@ export function FamilySurveyPage() {
   );
 
   useEffect(() => {
+    if (authLoading || !user) return;
     if (initialVisitId) {
       void loadVisitById(initialVisitId);
     } else {
@@ -281,16 +284,19 @@ export function FamilySurveyPage() {
             setSelectedPrimary(elector);
             setPrimaryQuery(elector.full_name);
           } catch (err) {
+            if (err instanceof ApiError && err.status === 401) {
+              await refreshSession();
+            }
             setError(
               err instanceof ApiError
-                ? err.message
+                ? `${err.message}${err.requestId ? ` (Ref: ${err.requestId})` : ''}`
                 : 'Unable to load the selected voter record.'
             );
           }
         })();
       }
     }
-  }, [initialVisitId, initialElectorId, loadVisitById, loadRecentDrafts]);
+  }, [authLoading, user, initialVisitId, initialElectorId, loadVisitById, loadRecentDrafts, refreshSession]);
 
   // Debounced server-side primary voter search
   useEffect(() => {
@@ -319,9 +325,16 @@ export function FamilySurveyPage() {
         }
       } catch (err) {
         setPrimaryResults([]);
-        setPrimarySearchError(
-          err instanceof ApiError ? err.message : 'Unable to search voters. Check connection.'
-        );
+        if (err instanceof ApiError && err.status === 401) {
+          await refreshSession();
+          setPrimarySearchError('Your session has expired. Please sign in again.');
+        } else {
+          setPrimarySearchError(
+            err instanceof ApiError
+              ? `${err.message}${err.requestId ? ` (Ref: ${err.requestId})` : ''}`
+              : 'Unable to search voters. Check connection.'
+          );
+        }
       } finally {
         setSearchingPrimary(false);
       }
@@ -373,9 +386,16 @@ export function FamilySurveyPage() {
       });
       await hydrateFromDetail(detail);
     } catch (err) {
-      setError(
-        err instanceof ApiError ? err.message : 'Could not start family interview.'
-      );
+      if (err instanceof ApiError && err.status === 401) {
+        await refreshSession();
+        setError('Your session has expired. Please sign in again.');
+      } else {
+        setError(
+          err instanceof ApiError
+            ? `${err.message}${err.requestId ? ` (Ref: ${err.requestId})` : ''}`
+            : 'Could not start family interview.'
+        );
+      }
     } finally {
       setStarting(false);
     }
@@ -660,6 +680,22 @@ export function FamilySurveyPage() {
             </div>
           )}
         </div>
+
+        {!authLoading && !user && (
+          <div
+            role="alert"
+            className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-xs text-amber-900 space-y-2"
+          >
+            <div className="font-bold">Session expired or not signed in</div>
+            <p>Please sign in again to search voters and record family interviews.</p>
+            <Link
+              href="/login"
+              className="inline-flex items-center rounded-lg bg-mapu-navy px-3 py-2 text-xs font-bold text-white"
+            >
+              Sign in
+            </Link>
+          </div>
+        )}
 
         {error && (
           <div
