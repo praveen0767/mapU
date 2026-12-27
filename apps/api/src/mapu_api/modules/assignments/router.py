@@ -92,9 +92,11 @@ from mapu_api.modules.surveys.family_schemas import (
     ElectorSearchItemOut,
     FamilyInterviewStartRequest,
     FamilySurveyDetailOut,
+    HouseholdSuggestionOut,
 )
 from mapu_api.modules.surveys.family_service import (
     get_elector_for_family,
+    get_household_suggestions,
     search_electors_for_family,
     start_family_interview,
 )
@@ -319,6 +321,25 @@ def get_my_elector(
         db,
         authorized_booths=allowed_booths,
         elector_id=elector_id,
+    )
+
+
+@router.get(
+    "/me/electors/{elector_id}/household-suggestions",
+    response_model=list[HouseholdSuggestionOut],
+)
+def get_my_elector_household_suggestions(
+    elector_id: UUID,
+    limit: int = Query(default=10, ge=1, le=20),
+    auth: AuthContext = Depends(require_permission(PERM_VISITS_WRITE_OWN)),
+    db: Session = Depends(get_db),
+) -> list[HouseholdSuggestionOut]:
+    allowed_booths = get_authorized_booth_ids(db, auth)
+    return get_household_suggestions(
+        db,
+        authorized_booths=allowed_booths,
+        elector_id=elector_id,
+        limit=limit,
     )
 
 

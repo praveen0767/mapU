@@ -1656,3 +1656,22 @@ export interface SurveyPhaseDetail extends SurveyPhaseSummary {
   booths: PhaseBoothProgress[];
   surveyors: PhaseSurveyorMember[];
 }
+
+export type HouseholdMatchType = 'STRONG_ROLL_RELATIONSHIP_MATCH' | 'POSSIBLE_SAME_HOUSEHOLD';
+
+export interface HouseholdSuggestion {
+  elector_id: string;
+  full_name: string;
+  relative_name: string | null;
+  serial_number: number;
+  booth_id: string;
+  booth_code: string;
+  booth_short: string;
+  house_no: string | null;
+  section_name: string | null;
+  short_address: string;
+  match_type: HouseholdMatchType;
+  match_reasons: string[];
+  already_submitted: boolean;
+  is_different_booth: boolean;
+}

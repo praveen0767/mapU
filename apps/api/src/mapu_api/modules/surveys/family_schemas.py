@@ -6,6 +6,24 @@ from uuid import UUID
 from pydantic import BaseModel, Field
 
 ColourGrade = Literal["green", "yellow", "red", "not_recorded"]
+HouseholdMatchType = Literal["STRONG_ROLL_RELATIONSHIP_MATCH", "POSSIBLE_SAME_HOUSEHOLD"]
+
+
+class HouseholdSuggestionOut(BaseModel):
+    elector_id: UUID
+    full_name: str
+    relative_name: str | None = None
+    serial_number: int
+    booth_id: UUID
+    booth_code: str
+    booth_short: str
+    house_no: str | None = None
+    section_name: str | None = None
+    short_address: str = "N/A"
+    match_type: HouseholdMatchType
+    match_reasons: list[str]
+    already_submitted: bool = False
+    is_different_booth: bool = False
 
 
 class ElectorSearchItemOut(BaseModel):

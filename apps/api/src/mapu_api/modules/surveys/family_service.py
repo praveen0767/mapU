@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import secrets
+import unicodedata
 from datetime import UTC, date, datetime, time, timedelta
 from io import BytesIO
 from uuid import UUID
@@ -40,6 +41,8 @@ from mapu_api.modules.surveys.family_schemas import (
     FamilySurveyReportOut,
     FamilySurveyReportRowOut,
     FamilySurveySummaryOut,
+    HouseholdMatchType,
+    HouseholdSuggestionOut,
     SharedBoothIssuesIn,
 )
 from mapu_api.modules.surveys.models import (
@@ -218,6 +221,166 @@ def get_elector_for_family(
         submitted_conflict=sub_vid is not None,
         submitted_visit_id=sub_vid,
     )
+
+
+def _norm_household_text(value: str | None) -> str:
+    if not value:
+        return ""
+    text = unicodedata.normalize("NFKC", str(value)).casefold()
+    text = text.replace("'", "").replace("\u2019", "")
+    cleaned = "".join(ch if ch.isalnum() else " " for ch in text)
+    return " ".join(cleaned.split())
+
+
+def _norm_house_no(value: str | None) -> str:
+    norm = _norm_household_text(value).replace(" ", "")
+    if norm in ("", "0", "na", "none", "nil"):
+        return ""
+    return norm
+
+
+def get_household_suggestions(
+    db: Session,
+    *,
+    authorized_booths: set[UUID],
+    elector_id: UUID,
+    limit: int = 10,
+) -> list[HouseholdSuggestionOut]:
+    safe_limit = max(1, min(limit, 20))
+    primary = db.get(BoothElector, elector_id)
+    if primary is None:
+        raise AppError(404, "ELECTOR_NOT_FOUND", "Primary voter not found.")
+    if primary.booth_id not in authorized_booths:
+        raise AppError(403, "FORBIDDEN", "Voter booth is outside your authorised geographic scope.")
+
+    p_name = _norm_household_text(primary.full_name)
+    p_rel = _norm_household_text(primary.relative_name)
+    p_house = _norm_house_no(primary.house_no)
+    p_section = _norm_household_text(primary.section_name)
+
+    sql_conds = []
+    norm_sql_name = func.replace(func.lower(BoothElector.full_name), "'", "")
+    norm_sql_rel = func.replace(func.lower(func.coalesce(BoothElector.relative_name, "")), "'", "")
+    if p_name:
+        first_tok = p_name.split()[0]
+        if len(first_tok) >= 2:
+            sql_conds.append(norm_sql_rel.ilike(f"%{first_tok}%"))
+    if p_rel:
+        first_tok = p_rel.split()[0]
+        if len(first_tok) >= 2:
+            sql_conds.append(norm_sql_name.ilike(f"%{first_tok}%"))
+    if p_house:
+        raw_h = (primary.house_no or "").strip()
+        if raw_h:
+            sql_conds.append(
+                func.regexp_replace(
+                    func.lower(func.coalesce(BoothElector.house_no, "")),
+                    r"[^a-z0-9]",
+                    "",
+                    "g",
+                )
+                == p_house
+            )
+
+    if not sql_conds:
+        return []
+
+    rows = db.execute(
+        select(BoothElector, Booth)
+        .join(Booth, Booth.id == BoothElector.booth_id)
+        .where(
+            BoothElector.booth_id.in_(authorized_booths),
+            BoothElector.id != primary.id,
+            or_(*sql_conds),
+        )
+        .limit(min(safe_limit * 10, 200))
+    ).all()
+    if not rows:
+        return []
+
+    seen: set[UUID] = set()
+    candidates: list[tuple[int, int, int, BoothElector, Booth, HouseholdMatchType, list[str]]] = []
+    for be, booth in rows:
+        if be.id in seen:
+            continue
+        seen.add(be.id)
+        c_name = _norm_household_text(be.full_name)
+        c_rel = _norm_household_text(be.relative_name)
+        c_house = _norm_house_no(be.house_no)
+        c_section = _norm_household_text(be.section_name)
+
+        reasons: list[str] = []
+        strong = False
+        if p_name and c_rel and c_rel == p_name:
+            strong = True
+            reasons.append("Electoral roll lists primary voter as relative")
+        if p_rel and c_name and c_name == p_rel:
+            strong = True
+            reasons.append("Electoral roll lists candidate as primary voter's relative")
+
+        same_house = False
+        if p_house and c_house and c_house == p_house:
+            if p_section and c_section and c_section == p_section:
+                same_house = True
+                reasons.append("Matching house number and section")
+            elif not p_section and not c_section and be.booth_id == primary.booth_id:
+                same_house = True
+                reasons.append("Matching house number in same booth")
+
+        if not strong and not same_house:
+            continue
+
+        match_type: HouseholdMatchType = (
+            "STRONG_ROLL_RELATIONSHIP_MATCH" if strong else "POSSIBLE_SAME_HOUSEHOLD"
+        )
+        rank = 0 if strong else 1
+        booth_rank = 0 if be.booth_id == primary.booth_id else 1
+        candidates.append((rank, booth_rank, be.serial_number, be, booth, match_type, reasons))
+
+    if not candidates:
+        return []
+
+    candidates.sort(key=lambda item: (item[0], item[1], item[2]))
+    top = candidates[:safe_limit]
+
+    elector_ids = [item[3].id for item in top]
+    submitted_ids = set(
+        db.scalars(
+            select(VisitElector.elector_id)
+            .join(Visit, Visit.id == VisitElector.visit_id)
+            .where(
+                VisitElector.elector_id.in_(elector_ids),
+                VisitElector.consent_granted.is_(True),
+                Visit.status == "submitted",
+            )
+        )
+    )
+
+    return [
+        HouseholdSuggestionOut(
+            elector_id=be.id,
+            full_name=format_voter_name(be.full_name) or be.full_name,
+            relative_name=format_voter_name(be.relative_name) if be.relative_name else None,
+            serial_number=be.serial_number,
+            booth_id=booth.id,
+            booth_code=booth.code,
+            booth_short=format_short_booth_address(
+                booth_code=booth.code, booth_name=booth.display_name
+            ),
+            house_no=be.house_no,
+            section_name=be.section_name,
+            short_address=format_short_elector_address(
+                house_no=be.house_no,
+                section_name=be.section_name,
+                full_address=be.address,
+            ),
+            match_type=match_type,
+            match_reasons=reasons,
+            already_submitted=be.id in submitted_ids,
+            is_different_booth=be.booth_id != primary.booth_id,
+        )
+        for _rank, _booth_rank, _serial, be, booth, match_type, reasons in top
+    ]
 
 
 def _build_family_detail(db: Session, visit: Visit) -> FamilySurveyDetailOut:
