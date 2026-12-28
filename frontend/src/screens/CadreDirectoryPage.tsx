@@ -12,6 +12,7 @@ import {
   Users,
 } from 'lucide-react';
 import { apiRequest, ApiError } from '../api/client';
+import { CadreDirectoryMapPanel } from '../components/geospatial/CadreDirectoryMapPanel';
 import {
   KpiTile,
   PageHeader,
@@ -44,6 +45,7 @@ export function CadreDirectoryPage({ portal = 'admin' }: CadreDirectoryPageProps
   const [village, setVillage] = useState('all');
   const [boothId, setBoothId] = useState('');
   const [page, setPage] = useState(0);
+  const [constituencyId, setConstituencyId] = useState<string | null>(null);
 
   const loadCadres = useCallback(async () => {
     setLoading(true);
@@ -57,6 +59,9 @@ export function CadreDirectoryPage({ portal = 'admin' }: CadreDirectoryPageProps
       p.set('offset', String(page * PAGE_SIZE));
       const res = await apiRequest<CadreDirectory>(`/cadres?${p.toString()}`);
       setDirectory(res);
+      if (res.items.length > 0) {
+        setConstituencyId(res.items[0].constituency_id);
+      }
     } catch (err) {
       setError(
         err instanceof ApiError
@@ -179,6 +184,17 @@ export function CadreDirectoryPage({ portal = 'admin' }: CadreDirectoryPageProps
           accent="emerald"
         />
       </div>
+
+      {/* Cadre Geospatial Presence Map */}
+      <CadreDirectoryMapPanel
+        constituencyId={constituencyId}
+        selectedBoothId={boothId || null}
+        onSelectBooth={(nextBoothId) => {
+          setBoothId(nextBoothId || '');
+          setPage(0);
+        }}
+        directoryLoading={loading && !directory}
+      />
 
       {/* Filter & Table Panel */}
       <section className="mapu-panel overflow-hidden">
