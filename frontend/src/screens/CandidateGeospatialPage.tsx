@@ -25,6 +25,7 @@ import type {
   BoothGeospatialOut,
   BoothOperationalMapItemOut,
   ConstituencyBoothsGeospatialOut,
+  ConstituencyCadreGeospatialOut,
   ConstituencyGeometryOut,
   ConstituencyLayersOut,
   ConstituencyOperationalMapOut,
@@ -77,6 +78,7 @@ export function CandidateGeospatialPage() {
   const [operational, setOperational] = useState<ConstituencyOperationalMapOut | null>(null);
   const [quality, setQuality] = useState<GeographicQualityOut | null>(null);
   const [layersData, setLayersData] = useState<ConstituencyLayersOut | null>(null);
+  const [cadreData, setCadreData] = useState<ConstituencyCadreGeospatialOut | null>(null);
 
   const [leftTab, setLeftTab] = useState<LeftTab>('booths');
   const [boothSearch, setBoothSearch] = useState('');
@@ -91,6 +93,7 @@ export function CandidateGeospatialPage() {
     visit_progression: false,
     elector_aggregates: true,
     data_quality: true,
+    cadre_locations: true,
   });
 
   const [loading, setLoading] = useState(true);
@@ -123,7 +126,7 @@ export function CandidateGeospatialPage() {
       if (periodEnd) opParams.set('period_end', periodEnd);
       const opQs = opParams.toString() ? `?${opParams.toString()}` : '';
 
-      const [geomRes, boothsRes, opRes, qualRes, layersRes] = await Promise.all([
+      const [geomRes, boothsRes, opRes, qualRes, layersRes, cadresRes] = await Promise.all([
         apiRequest<ConstituencyGeometryOut>(
           `/geospatial/constituencies/${constituencyId}/geometry`
         ),
@@ -139,12 +142,16 @@ export function CandidateGeospatialPage() {
         apiRequest<ConstituencyLayersOut>(
           `/geospatial/constituencies/${constituencyId}/layers`
         ),
+        apiRequest<ConstituencyCadreGeospatialOut>(
+          `/geospatial/constituencies/${constituencyId}/cadres`
+        ).catch(() => null),
       ]);
       setGeometry(geomRes);
       setBoothsData(boothsRes);
       setOperational(opRes);
       setQuality(qualRes);
       setLayersData(layersRes);
+      setCadreData(cadresRes);
     } catch (err) {
       setError(
         err instanceof ApiError ? err.message : 'Failed to load constituency booth analysis.'
@@ -165,6 +172,12 @@ export function CandidateGeospatialPage() {
     for (const item of operational?.booths || []) map[item.booth_id] = item;
     return map;
   }, [operational]);
+
+  const cadreCountByBoothId = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const item of cadreData?.booths || []) map[item.booth_id] = item.cadre_count;
+    return map;
+  }, [cadreData]);
 
   const filteredBooths = useMemo(() => {
     const q = deferredBoothSearch.trim().toLowerCase();
@@ -197,6 +210,7 @@ export function CandidateGeospatialPage() {
     setOperational(null);
     setQuality(null);
     setLayersData(null);
+    setCadreData(null);
   };
 
   const handleToggleLayer = useCallback((layerId: keyof LayerVisibilityState) => {
@@ -232,7 +246,7 @@ export function CandidateGeospatialPage() {
       <PageHeader
         eyebrow="Candidate Portal · Booth Intelligence"
         title="Constituency Map & Booth Analysis"
-        subtitle="Colour-graded polling-station map with booth voter lists and aggregate booth-level analysis for your authorised constituency. Survey responses and respondent details are never exposed; small submission counts below the privacy threshold are suppressed."
+        subtitle="Colour-graded polling-station map with booth voter lists, party cadre presence, and aggregate booth-level analysis for your authorised constituency. Survey responses and respondent details are never exposed; small submission counts below the privacy threshold are suppressed."
         meta={
           <>
             <StatusPill label="Read-Only Candidate View" tone="navy" />
@@ -368,6 +382,7 @@ export function CandidateGeospatialPage() {
                 constituencyGeometry={geometry}
                 booths={booths}
                 operationalByBoothId={operationalByBoothId}
+                cadreData={cadreData}
                 selectedBoothId={selectedBoothId}
                 onSelectBooth={setSelectedBoothId}
                 visibility={visibility}
@@ -396,7 +411,7 @@ export function CandidateGeospatialPage() {
                     href="#candidate-booth-analysis"
                     className="shrink-0 px-3 py-1.5 rounded-md bg-mapu-navy text-white text-[11px] font-semibold"
                   >
-                    Inspect voters ↓
+                    Inspect booth ↓
                   </a>
                 </div>
               )}
@@ -466,6 +481,7 @@ export function CandidateGeospatialPage() {
                           const isSel = selectedBoothId === b.booth_id;
                           const markerColor = getBoothMarkerColor(markerMode, b, op);
                           const voterTotal = b.voter_summary?.total_voters ?? 0;
+                          const cadreCount = cadreCountByBoothId[b.booth_id] ?? 0;
                           return (
                             <button
                               key={b.booth_id}
@@ -487,16 +503,24 @@ export function CandidateGeospatialPage() {
                                   />
                                   {b.booth_code}
                                 </span>
-                                <StatusPill
-                                  label={b.coordinate_status}
-                                  tone={
-                                    b.coordinate_status === 'verified'
-                                      ? 'emerald'
-                                      : b.coordinate_status === 'candidate'
-                                        ? 'gold'
-                                        : 'slate'
-                                  }
-                                />
+                                <span className="inline-flex items-center gap-1.5 shrink-0">
+                                  {cadreCount > 0 && (
+                                    <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-violet-50 border border-violet-200 text-[10px] font-mono font-bold text-violet-900">
+                                      <Users className="w-2.5 h-2.5" />
+                                      {cadreCount}
+                                    </span>
+                                  )}
+                                  <StatusPill
+                                    label={b.coordinate_status}
+                                    tone={
+                                      b.coordinate_status === 'verified'
+                                        ? 'emerald'
+                                        : b.coordinate_status === 'candidate'
+                                          ? 'gold'
+                                          : 'slate'
+                                    }
+                                  />
+                                </span>
                               </div>
                               <div className="text-[11.5px] font-medium text-mapu-text leading-snug line-clamp-2">
                                 {b.polling_station_name}
@@ -544,7 +568,9 @@ export function CandidateGeospatialPage() {
                 selectedOperational={selectedOperational}
                 constituencyGeometry={geometry}
                 constituencyOperational={operational}
+                cadreData={cadreData}
                 quality={quality}
+                onSelectBooth={setSelectedBoothId}
                 onClearBooth={() => setSelectedBoothId(null)}
               />
             </aside>

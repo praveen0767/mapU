@@ -15,7 +15,13 @@ from mapu_api.modules.access_control.policy import (
     ROLE_FIELD_WORKER,
     ROLE_RESEARCHER,
 )
-from mapu_api.modules.organisation.models import CadreMember, User, UserRole
+from mapu_api.modules.geospatial.models import BoothGeospatialMetadata
+from mapu_api.modules.organisation.models import (
+    CadreMember,
+    User,
+    UserGeographicScope,
+    UserRole,
+)
 
 pytestmark = pytest.mark.integration
 
@@ -59,6 +65,14 @@ def test_cadre_directory_admin_researcher_only_and_search(
             "display_name": "Government Primary School, Parcem",
         },
     ).json()
+    # Geospatial endpoints require an explicit constituency scope, including for admins.
+    db_session.add(
+        UserGeographicScope(
+            user_id=admin.id,
+            constituency_id=UUID(c["id"]),
+        )
+    )
+    db_session.commit()
 
     cm = CadreMember(
         constituency_id=UUID(c["id"]),
@@ -71,6 +85,18 @@ def test_cadre_directory_admin_researcher_only_and_search(
         source_reference="PARCEM.pdf",
     )
     db_session.add(cm)
+    db_session.add(
+        BoothGeospatialMetadata(
+            booth_id=UUID(b["id"]),
+            geometry_type="Point",
+            srid=4326,
+            longitude=73.7788,
+            latitude=15.6716,
+            geometry_json={"type": "Point", "coordinates": [73.7788, 15.6716]},
+            verification_status="verified",
+            within_constituency_boundary=True,
+        )
+    )
 
     # Cadre in a separate constituency to verify non-admin scope filtering.
     other_c = api_client.post(
@@ -114,6 +140,25 @@ def test_cadre_directory_admin_researcher_only_and_search(
     assert csv_res.status_code == 200
     assert "Ankush Naik" in csv_res.text
 
+    # ADMIN geospatial cadre layer: aggregated by mapped booth with verified coordinate
+    geo_res = api_client.get(f"/api/v1/geospatial/constituencies/{c['id']}/cadres")
+    assert geo_res.status_code == 200, geo_res.text
+    geo_body = geo_res.json()
+    assert geo_body["total_cadres"] == 1
+    assert geo_body["booths_with_cadres"] == 1
+    assert geo_body["mapped_booths"] == 1
+    assert geo_body["unmapped_booths"] == 0
+    assert geo_body["booths"][0]["booth_code"] == "AC01-037"
+    assert geo_body["booths"][0]["longitude"] == 73.7788
+    assert geo_body["booths"][0]["latitude"] == 15.6716
+    assert geo_body["booths"][0]["cadre_count"] == 1
+    assert geo_body["booths"][0]["cadres"][0]["full_name"] == "Ankush Naik"
+    assert "Outside Scope Cadre" not in geo_res.text
+
+    admin_layers = api_client.get(f"/api/v1/geospatial/constituencies/{c['id']}/layers")
+    assert admin_layers.status_code == 200
+    assert "cadre_locations" in {layer["layer_id"] for layer in admin_layers.json()["layers"]}
+
     def _make_user(role: str) -> str:
         email = f"syn-cadre-{role.lower()}-{uuid4().hex[:6]}@example.invalid"
         u = api_client.post(
@@ -152,6 +197,12 @@ def test_cadre_directory_admin_researcher_only_and_search(
     r_res = api_client.get(f"/api/v1/cadres?booth_id={b['id']}")
     assert r_res.status_code == 200
     assert r_res.json()["total"] == 1
+    r_geo = api_client.get(f"/api/v1/geospatial/constituencies/{c['id']}/cadres")
+    assert r_geo.status_code == 200
+    assert r_geo.json()["total_cadres"] == 1
+    r_layers = api_client.get(f"/api/v1/geospatial/constituencies/{c['id']}/layers")
+    assert r_layers.status_code == 200
+    assert "cadre_locations" in {layer["layer_id"] for layer in r_layers.json()["layers"]}
     api_client.post("/api/v1/auth/logout", headers={"X-CSRF-Token": r_csrf})
 
     # CANDIDATE is allowed, scoped to authorised constituency booths only.
@@ -169,9 +220,21 @@ def test_cadre_directory_admin_researcher_only_and_search(
     assert cand_csv.status_code == 200
     assert "Ankush Naik" in cand_csv.text
     assert "Outside Scope Cadre" not in cand_csv.text
+    cand_geo = api_client.get(f"/api/v1/geospatial/constituencies/{c['id']}/cadres")
+    assert cand_geo.status_code == 200, cand_geo.text
+    cand_geo_body = cand_geo.json()
+    assert cand_geo_body["total_cadres"] == 1
+    assert cand_geo_body["booths"][0]["cadres"][0]["full_name"] == "Ankush Naik"
+    assert "Outside Scope Cadre" not in cand_geo.text
+    cand_outside_geo = api_client.get(f"/api/v1/geospatial/constituencies/{other_c['id']}/cadres")
+    assert cand_outside_geo.status_code == 403
+    cand_layers = api_client.get(f"/api/v1/geospatial/constituencies/{c['id']}/layers")
+    assert cand_layers.status_code == 200
+    assert "cadre_locations" in {layer["layer_id"] for layer in cand_layers.json()["layers"]}
     api_client.post("/api/v1/auth/logout", headers={"X-CSRF-Token": c_csrf})
 
-    # FIELD_WORKER, COORDINATOR, AUDITOR must be strictly denied (403)
+    # FIELD_WORKER, COORDINATOR, AUDITOR must be strictly denied (403). Cadre geospatial
+    # endpoints deny COORDINATOR/AUDITOR with CADRE_ACCESS_DENIED and omit the cadre layer.
     for denied_email in (fw_email, coord_email, aud_email):
         api_client.post(
             "/api/v1/auth/login", json={"email": denied_email, "password": TEST_PASSWORD}
@@ -179,4 +242,13 @@ def test_cadre_directory_admin_researcher_only_and_search(
         d_csrf = api_client.cookies.get("mapu_csrf")
         assert api_client.get("/api/v1/cadres").status_code == 403
         assert api_client.get("/api/v1/cadres/export.csv").status_code == 403
+        denied_geo = api_client.get(f"/api/v1/geospatial/constituencies/{c['id']}/cadres")
+        assert denied_geo.status_code == 403
+        if denied_email in (coord_email, aud_email):
+            assert denied_geo.json()["code"] == "CADRE_ACCESS_DENIED"
+            denied_layers = api_client.get(f"/api/v1/geospatial/constituencies/{c['id']}/layers")
+            assert denied_layers.status_code == 200
+            assert "cadre_locations" not in {
+                layer["layer_id"] for layer in denied_layers.json()["layers"]
+            }
         api_client.post("/api/v1/auth/logout", headers={"X-CSRF-Token": d_csrf})

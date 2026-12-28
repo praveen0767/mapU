@@ -19,10 +19,13 @@ import { BoothHoverTooltip } from './BoothHoverTooltip';
 import { GeospatialLegend } from './GeospatialLegend';
 import {
   buildBoundaryFeatureCollection,
+  buildCadrePresenceFeatureCollection,
   buildCandidateBoothFeatureCollection,
   buildOutsideMaskFeatureCollection,
   buildVerifiedBoothFeatureCollection,
   fitConstituencyBounds,
+  getCadreBadgeColorExpression,
+  getCadreBadgeRadiusExpression,
   getConstrainedMaxBounds,
   getMarkerColorExpression,
   LAYER_BOOTH_CIRCLES,
@@ -31,6 +34,9 @@ import {
   LAYER_BOUNDARY_ACCENT,
   LAYER_BOUNDARY_FILL,
   LAYER_BOUNDARY_OUTLINE,
+  LAYER_CADRE_BADGE,
+  LAYER_CADRE_LABELS,
+  LAYER_CADRE_RING,
   LAYER_CANDIDATE_DOT,
   LAYER_CANDIDATE_RING,
   LAYER_OUTSIDE_MASK,
@@ -38,12 +44,15 @@ import {
   SOURCE_BOOTH_CANDIDATE,
   SOURCE_BOOTH_VERIFIED,
   SOURCE_BOUNDARY,
+  SOURCE_CADRE_PRESENCE,
   SOURCE_OUTSIDE_MASK,
 } from './mapLayers';
 import type {
   ActiveMarkerMode,
+  BoothCadreGeospatialOut,
   BoothGeospatialOut,
   BoothOperationalMapItemOut,
+  ConstituencyCadreGeospatialOut,
   ConstituencyGeometryOut,
   HoveredFeatureInfo,
   LayerVisibilityState,
@@ -53,6 +62,7 @@ interface GeospatialMapCanvasProps {
   constituencyGeometry: ConstituencyGeometryOut | null;
   booths: BoothGeospatialOut[];
   operationalByBoothId: Record<string, BoothOperationalMapItemOut>;
+  cadreData?: ConstituencyCadreGeospatialOut | null;
   selectedBoothId: string | null;
   onSelectBooth: (boothId: string | null) => void;
   visibility: LayerVisibilityState;
@@ -69,6 +79,7 @@ export function GeospatialMapCanvas({
   constituencyGeometry,
   booths,
   operationalByBoothId,
+  cadreData = null,
   selectedBoothId,
   onSelectBooth,
   visibility,
@@ -88,6 +99,7 @@ export function GeospatialMapCanvas({
 
   const boothsByIdRef = useRef<Record<string, BoothGeospatialOut>>({});
   const opByIdRef = useRef<Record<string, BoothOperationalMapItemOut>>(operationalByBoothId);
+  const cadreByBoothIdRef = useRef<Record<string, BoothCadreGeospatialOut>>({});
   const constGeomRef = useRef<ConstituencyGeometryOut | null>(constituencyGeometry);
   const onSelectBoothRef = useRef(onSelectBooth);
   const mapPickRef = useRef(mapPickMode);
@@ -106,9 +118,31 @@ export function GeospatialMapCanvas({
     return m;
   }, [booths]);
 
+  const cadreByBoothId = useMemo(() => {
+    const m: Record<string, BoothCadreGeospatialOut> = {};
+    for (const c of cadreData?.booths || []) m[c.booth_id] = c;
+    return m;
+  }, [cadreData]);
+
+  const mappedCadreBoothCount = useMemo(
+    () =>
+      (cadreData?.booths || []).filter(
+        (b) =>
+          b.coordinate_status === 'verified' &&
+          b.longitude !== null &&
+          b.latitude !== null &&
+          b.cadre_count > 0
+      ).length,
+    [cadreData]
+  );
+
   useEffect(() => {
     boothsByIdRef.current = boothsById;
   }, [boothsById]);
+
+  useEffect(() => {
+    cadreByBoothIdRef.current = cadreByBoothId;
+  }, [cadreByBoothId]);
 
   useEffect(() => {
     opByIdRef.current = operationalByBoothId;
@@ -229,6 +263,13 @@ export function GeospatialMapCanvas({
           promoteId: 'id',
         });
       }
+      if (!map.getSource(SOURCE_CADRE_PRESENCE)) {
+        map.addSource(SOURCE_CADRE_PRESENCE, {
+          type: 'geojson',
+          data: { type: 'FeatureCollection', features: [] },
+          promoteId: 'id',
+        });
+      }
 
       // Opaque exterior mask so only our constituency is visible
       if (!map.getLayer(LAYER_OUTSIDE_MASK)) {
@@ -305,6 +346,24 @@ export function GeospatialMapCanvas({
             'circle-color': '#D97706',
             'circle-stroke-color': '#FFFFFF',
             'circle-stroke-width': 1.5,
+          },
+        });
+      }
+
+      // Layer G: Party Cadre presence ring around booths with mapped cadres
+      if (!map.getLayer(LAYER_CADRE_RING)) {
+        map.addLayer({
+          id: LAYER_CADRE_RING,
+          type: 'circle',
+          source: SOURCE_CADRE_PRESENCE,
+          layout: { visibility: 'none' },
+          paint: {
+            'circle-radius': 14,
+            'circle-color': '#7C3AED',
+            'circle-opacity': 0.08,
+            'circle-stroke-color': '#7C3AED',
+            'circle-stroke-width': 2.2,
+            'circle-stroke-opacity': 0.9,
           },
         });
       }
@@ -392,6 +451,45 @@ export function GeospatialMapCanvas({
         });
       }
 
+      // Layer G: Party Cadre count badges, offset from the booth pin for readability
+      if (!map.getLayer(LAYER_CADRE_BADGE)) {
+        map.addLayer({
+          id: LAYER_CADRE_BADGE,
+          type: 'circle',
+          source: SOURCE_CADRE_PRESENCE,
+          layout: { visibility: 'none' },
+          paint: {
+            'circle-radius': getCadreBadgeRadiusExpression(),
+            'circle-color': getCadreBadgeColorExpression(),
+            'circle-translate': [15, -15],
+            'circle-translate-anchor': 'viewport',
+            'circle-stroke-color': '#FFFFFF',
+            'circle-stroke-width': 1.8,
+          },
+        });
+      }
+      if (!map.getLayer(LAYER_CADRE_LABELS)) {
+        map.addLayer({
+          id: LAYER_CADRE_LABELS,
+          type: 'symbol',
+          source: SOURCE_CADRE_PRESENCE,
+          layout: {
+            'text-field': ['to-string', ['get', 'cadre_count']],
+            'text-size': 9.5,
+            'text-allow-overlap': true,
+            'text-ignore-placement': true,
+            'text-anchor': 'center',
+            'text-font': ['Noto Sans Bold', 'Open Sans Bold', 'Arial Unicode MS Bold'],
+            visibility: 'none',
+          },
+          paint: {
+            'text-color': '#FFFFFF',
+            'text-translate': [15, -15],
+            'text-translate-anchor': 'viewport',
+          },
+        });
+      }
+
       if (constGeomRef.current?.bbox) {
         const boundsLock = getConstrainedMaxBounds(constGeomRef.current.bbox);
         if (boundsLock) map.setMaxBounds(boundsLock);
@@ -421,6 +519,7 @@ export function GeospatialMapCanvas({
         return;
       }
       const queryLayers = [
+        LAYER_CADRE_BADGE,
         LAYER_BOOTH_CIRCLES,
         LAYER_CANDIDATE_DOT,
         LAYER_BOUNDARY_FILL,
@@ -428,9 +527,29 @@ export function GeospatialMapCanvas({
       if (queryLayers.length === 0) return;
 
       const feats = map.queryRenderedFeatures(e.point, { layers: queryLayers });
-      const top = feats[0];
       const cw = container.clientWidth;
       const ch = container.clientHeight;
+
+      const cadreHit = feats.find((f) => f.layer.id === LAYER_CADRE_BADGE);
+      if (cadreHit) {
+        clearHoverState();
+        const bid = String(cadreHit.properties?.booth_id || cadreHit.id || '');
+        if (!bid) return;
+        map.getCanvas().style.cursor = 'pointer';
+        setHoverInfo({
+          kind: 'cadre',
+          x: e.point.x,
+          y: e.point.y,
+          containerWidth: cw,
+          containerHeight: ch,
+          booth: boothsByIdRef.current[bid],
+          operational: opByIdRef.current[bid],
+          cadre: cadreByBoothIdRef.current[bid],
+        });
+        return;
+      }
+
+      const top = feats[0];
 
       if (!top) {
         clearHoverState();
@@ -456,6 +575,7 @@ export function GeospatialMapCanvas({
           containerHeight: ch,
           booth: boothsByIdRef.current[bid],
           operational: opByIdRef.current[bid],
+          cadre: cadreByBoothIdRef.current[bid],
         });
         return;
       }
@@ -472,6 +592,7 @@ export function GeospatialMapCanvas({
           containerHeight: ch,
           booth: boothsByIdRef.current[bid],
           operational: opByIdRef.current[bid],
+          cadre: cadreByBoothIdRef.current[bid],
         });
         return;
       }
@@ -504,12 +625,14 @@ export function GeospatialMapCanvas({
         );
         return;
       }
-      const clickableLayers = [LAYER_BOOTH_CIRCLES, LAYER_CANDIDATE_DOT].filter((id) =>
-        Boolean(map.getLayer(id))
-      );
+      const clickableLayers = [
+        LAYER_CADRE_BADGE,
+        LAYER_BOOTH_CIRCLES,
+        LAYER_CANDIDATE_DOT,
+      ].filter((id) => Boolean(map.getLayer(id)));
       if (clickableLayers.length === 0) return;
       const feats = map.queryRenderedFeatures(e.point, { layers: clickableLayers });
-      const top = feats[0];
+      const top = feats.find((f) => f.layer.id === LAYER_CADRE_BADGE) || feats[0];
       if (top) {
         const bid = String(top.properties?.booth_id || top.id || '');
         if (bid) {
@@ -582,7 +705,11 @@ export function GeospatialMapCanvas({
     if (cSrc) {
       cSrc.setData(buildCandidateBoothFeatureCollection(booths, previewPin));
     }
-  }, [booths, operationalByBoothId, previewPin, mapReady]);
+    const cadreSrc = map.getSource(SOURCE_CADRE_PRESENCE) as maplibregl.GeoJSONSource | undefined;
+    if (cadreSrc) {
+      cadreSrc.setData(buildCadrePresenceFeatureCollection(cadreData));
+    }
+  }, [booths, operationalByBoothId, previewPin, cadreData, mapReady]);
 
   // Synchronise selected feature state & pan gently to selected booth
   useEffect(() => {
@@ -624,6 +751,7 @@ export function GeospatialMapCanvas({
       visibility.operational_coverage ||
       visibility.visit_progression;
     const showCandidates = visibility.data_quality || Boolean(previewPin);
+    const showCadres = visibility.cadre_locations && mappedCadreBoothCount > 0;
 
     const setVis = (layerId: string, on: boolean) => {
       if (map.getLayer(layerId)) {
@@ -640,6 +768,9 @@ export function GeospatialMapCanvas({
     setVis(LAYER_BOOTH_LABELS, showPins);
     setVis(LAYER_CANDIDATE_RING, showCandidates);
     setVis(LAYER_CANDIDATE_DOT, showCandidates);
+    setVis(LAYER_CADRE_RING, showCadres);
+    setVis(LAYER_CADRE_BADGE, showCadres);
+    setVis(LAYER_CADRE_LABELS, showCadres);
 
     if (map.getLayer(LAYER_BOOTH_CIRCLES)) {
       map.setPaintProperty(LAYER_BOOTH_CIRCLES, 'circle-color', getMarkerColorExpression(markerMode));
@@ -651,7 +782,7 @@ export function GeospatialMapCanvas({
         visibility.elector_aggregates ? '#1E3A8A' : '#475569'
       );
     }
-  }, [visibility, markerMode, previewPin, mapReady]);
+  }, [visibility, markerMode, previewPin, mapReady, mappedCadreBoothCount]);
 
   useEffect(() => {
     const onFsChange = () => {
@@ -804,6 +935,9 @@ export function GeospatialMapCanvas({
           boundaryStatus={constituencyGeometry?.verification_status || 'unavailable'}
           verifiedBoothCount={verifiedCount}
           candidateCount={candidateCount}
+          cadreTotal={cadreData?.total_cadres ?? 0}
+          cadreBoothCount={cadreData?.booths_with_cadres ?? 0}
+          cadreLayerVisible={visibility.cadre_locations && mappedCadreBoothCount > 0}
         />
       )}
     </div>

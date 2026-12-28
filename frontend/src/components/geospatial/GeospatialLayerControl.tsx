@@ -17,6 +17,13 @@ interface GeospatialLayerControlProps {
   markerSectionHint?: string;
 }
 
+function getLayerRangeLabel(layers: MapLayerConfigOut[]): string | null {
+  const codes = layers.map((layer) => layer.code).filter(Boolean);
+  if (codes.length === 0) return null;
+  if (codes.length === 1) return codes[0];
+  return `${codes[0]}–${codes[codes.length - 1]}`;
+}
+
 const MODE_OPTIONS: Array<{ id: ActiveMarkerMode; label: string }> = [
   { id: 'operational', label: 'Operational' },
   { id: 'visit_1', label: 'Visit 1' },
@@ -34,6 +41,8 @@ export function GeospatialLayerControl({
   markerSectionTitle = 'Marker Analytical Mode',
   markerSectionHint,
 }: GeospatialLayerControlProps) {
+  const layerRangeLabel = getLayerRangeLabel(layers);
+
   return (
     <div className="space-y-3">
       <div className="space-y-1.5">
@@ -64,7 +73,7 @@ export function GeospatialLayerControl({
 
       <div className="space-y-1.5">
         <div className="text-[10px] font-bold uppercase tracking-wider text-mapu-muted">
-          GIS Layers (A–F)
+          GIS Layers{layerRangeLabel ? ` (${layerRangeLabel})` : ''}
         </div>
         <div className="space-y-1.5">
           {layers.map((layer) => {

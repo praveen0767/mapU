@@ -29,6 +29,7 @@ from mapu_api.modules.geospatial.schemas import (
     BoothVerifyCoordinateIn,
     BoothVoterListOut,
     ConstituencyBoothsGeospatialOut,
+    ConstituencyCadreGeospatialOut,
     ConstituencyGeometryOut,
     ConstituencyLayersOut,
     ConstituencyOperationalMapOut,
@@ -37,6 +38,7 @@ from mapu_api.modules.geospatial.schemas import (
 from mapu_api.modules.geospatial.service import (
     get_booth_voters_page,
     get_constituency_booths_geospatial,
+    get_constituency_cadre_geospatial,
     get_constituency_geometry,
     get_constituency_layers,
     get_constituency_operational_map,
@@ -66,12 +68,24 @@ _voter_read_deps = [
 ]
 
 
+_CADRE_DIRECTORY_ROLES = {ROLE_ADMIN, ROLE_RESEARCHER, ROLE_CANDIDATE}
+
+
 def _is_candidate_only(auth: AuthContext) -> bool:
     return (
         ROLE_CANDIDATE in auth.roles
         and ROLE_ADMIN not in auth.roles
         and ROLE_RESEARCHER not in auth.roles
     )
+
+
+def _require_cadre_geospatial_access(auth: AuthContext) -> None:
+    if not (auth.roles & _CADRE_DIRECTORY_ROLES):
+        raise AppError(
+            403,
+            "CADRE_ACCESS_DENIED",
+            "Cadre locations are restricted to Administrators, Political Researchers, and Candidate accounts.",
+        )
 
 
 _admin_verify_deps = [
@@ -199,7 +213,29 @@ def constituency_layers(
     db: Session = Depends(get_db),
 ) -> ConstituencyLayersOut:
     constituency, scoped_booths = _resolve_authorized_constituency(db, auth, constituency_id)
-    return get_constituency_layers(db, constituency=constituency, scoped_booth_ids=scoped_booths)
+    return get_constituency_layers(
+        db,
+        constituency=constituency,
+        scoped_booth_ids=scoped_booths,
+        include_cadre_layer=bool(auth.roles & _CADRE_DIRECTORY_ROLES),
+    )
+
+
+@router.get(
+    "/constituencies/{constituency_id}/cadres",
+    response_model=ConstituencyCadreGeospatialOut,
+    dependencies=_read_deps,
+)
+def constituency_cadres(
+    constituency_id: UUID,
+    auth: AuthContext = Depends(require_permission(PERM_GEOGRAPHY_READ)),
+    db: Session = Depends(get_db),
+) -> ConstituencyCadreGeospatialOut:
+    _require_cadre_geospatial_access(auth)
+    constituency, scoped_booths = _resolve_authorized_constituency(db, auth, constituency_id)
+    return get_constituency_cadre_geospatial(
+        db, constituency=constituency, scoped_booth_ids=scoped_booths
+    )
 
 
 @router.get(
