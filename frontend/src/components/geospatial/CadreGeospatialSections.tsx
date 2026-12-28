@@ -1,6 +1,7 @@
 'use client';
 
-import { MapPin, Phone, Users } from 'lucide-react';
+import { MapPin, Users } from 'lucide-react';
+import { CadreWhatsAppLink } from '../cadres/CadreWhatsAppLink';
 import { cadreDensityColor } from './mapLayers';
 import type { ConstituencyCadreGeospatialOut } from './types';
 
@@ -194,17 +195,25 @@ export function BoothCadreCard({ boothId, cadreData }: BoothCadreCardProps) {
                   </div>
                 </div>
                 {cm.phone_number && (
-                  <span className="shrink-0 inline-flex items-center gap-1 text-[10px] font-mono font-semibold text-violet-900">
-                    <Phone className="w-2.5 h-2.5" />
-                    <span>{cm.phone_number}</span>
-                  </span>
+                  <CadreWhatsAppLink
+                    cadre={{
+                      ...cm,
+                      booth_code: boothCadre.booth_code,
+                      booth_name: boothCadre.polling_station_name,
+                      booth_short: boothCadre.booth_short,
+                      booth_number: boothCadre.booth_number,
+                      constituency_code: cadreData?.constituency_code,
+                    }}
+                    className="shrink-0 inline-flex items-center gap-1 text-[10px] font-mono font-semibold text-emerald-700 hover:text-emerald-900 hover:underline"
+                    iconClassName="w-2.5 h-2.5"
+                  />
                 )}
               </div>
             ))}
           </div>
           <p className="text-[10px] text-mapu-muted leading-snug">
             Mapped to this polling station for cadre coordination. Individual cadre coordinates are
-            not collected.
+            not collected. Click a phone number to open WhatsApp with a pre-filled message.
           </p>
         </>
       )}

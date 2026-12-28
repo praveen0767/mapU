@@ -5,13 +5,13 @@ import {
   ChevronLeft,
   ChevronRight,
   Download,
-  Phone,
   RefreshCw,
   Search,
   ShieldCheck,
   Users,
 } from 'lucide-react';
 import { apiRequest, ApiError } from '../api/client';
+import { CadreWhatsAppLink } from '../components/cadres/CadreWhatsAppLink';
 import { CadreDirectoryMapPanel } from '../components/geospatial/CadreDirectoryMapPanel';
 import {
   KpiTile,
@@ -130,7 +130,8 @@ export function CadreDirectoryPage({ portal = 'admin' }: CadreDirectoryPageProps
           <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5" />
           <span>
             Read-only directory scoped to your authorised constituency. Contact details are shown
-            for party cadre coordination only.
+            for party cadre coordination only. Click a phone number to open WhatsApp with a
+            pre-filled message.
           </span>
         </div>
       )}
@@ -207,7 +208,8 @@ export function CadreDirectoryPage({ portal = 'admin' }: CadreDirectoryPageProps
                   Cadre Roster ({directory?.total ?? 0})
                 </h2>
                 <p className="text-[11px] text-mapu-muted">
-                  Name · Village · Phone Number · Booth
+                  Name · Village · Phone / WhatsApp · Booth — click a phone number to open
+                  WhatsApp with a pre-filled message.
                 </p>
               </div>
             </div>
@@ -310,7 +312,7 @@ export function CadreDirectoryPage({ portal = 'admin' }: CadreDirectoryPageProps
                   <th className="py-2.5 px-3 whitespace-nowrap">#</th>
                   <th className="py-2.5 px-3 whitespace-nowrap">Name</th>
                   <th className="py-2.5 px-3 whitespace-nowrap">Village</th>
-                  <th className="py-2.5 px-3 whitespace-nowrap">Phone Number</th>
+                  <th className="py-2.5 px-3 whitespace-nowrap">Phone / WhatsApp</th>
                   <th className="py-2.5 px-3">Booth</th>
                 </tr>
               </thead>
@@ -342,13 +344,11 @@ export function CadreDirectoryPage({ portal = 'admin' }: CadreDirectoryPageProps
                       <StatusPill label={cm.village} tone="navy" showDot={false} />
                     </td>
                     <td className="py-2.5 px-3 font-mono whitespace-nowrap">
-                      <a
-                        href={`tel:${cm.phone_number}`}
-                        className="inline-flex items-center gap-1.5 text-mapu-text hover:text-mapu-navy hover:underline"
-                      >
-                        <Phone className="w-3 h-3 text-emerald-700" />
-                        <span>{cm.phone_number}</span>
-                      </a>
+                      <CadreWhatsAppLink
+                        cadre={cm}
+                        className="inline-flex items-center gap-1.5 text-mapu-text hover:text-emerald-800 hover:underline"
+                        iconClassName="w-3 h-3 text-emerald-600"
+                      />
                     </td>
                     <td className="py-2.5 px-3 max-w-[300px]">
                       <div
