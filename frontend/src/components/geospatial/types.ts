@@ -68,44 +68,6 @@ export interface BoothVoterListOut {
   items: BoothVoterListItemOut[];
 }
 
-export interface CadreGeospatialMemberOut {
-  id: string;
-  serial_number: number;
-  full_name: string;
-  village: string;
-  phone_number: string;
-  source_reference: string | null;
-  updated_at: string;
-}
-
-export interface BoothCadreGeospatialOut {
-  booth_id: string;
-  booth_code: string;
-  booth_number: number;
-  polling_station_name: string;
-  booth_short: string;
-  longitude: number | null;
-  latitude: number | null;
-  coordinate_status: CoordinateStatus;
-  within_constituency_boundary: boolean | null;
-  cadre_count: number;
-  villages: string[];
-  cadres: CadreGeospatialMemberOut[];
-}
-
-export interface ConstituencyCadreGeospatialOut {
-  constituency_id: string;
-  constituency_code: string;
-  constituency_name: string;
-  generated_at: string;
-  total_cadres: number;
-  booths_with_cadres: number;
-  mapped_booths: number;
-  unmapped_booths: number;
-  villages: string[];
-  booths: BoothCadreGeospatialOut[];
-}
-
 export interface BoothGeospatialOut {
   booth_id: string;
   constituency_id: string;
@@ -278,11 +240,10 @@ export interface LayerVisibilityState {
   visit_progression: boolean;
   elector_aggregates: boolean;
   data_quality: boolean;
-  cadre_locations: boolean;
 }
 
 export interface HoveredFeatureInfo {
-  kind: 'booth' | 'candidate' | 'constituency' | 'cadre';
+  kind: 'booth' | 'candidate' | 'constituency';
   x: number;
   y: number;
   containerWidth?: number;
@@ -290,5 +251,4 @@ export interface HoveredFeatureInfo {
   booth?: BoothGeospatialOut;
   operational?: BoothOperationalMapItemOut;
   constituency?: ConstituencyGeometryOut;
-  cadre?: BoothCadreGeospatialOut;
 }

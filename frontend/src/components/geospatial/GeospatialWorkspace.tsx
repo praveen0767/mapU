@@ -12,7 +12,6 @@ import {
   Search,
   ShieldAlert,
   ShieldCheck,
-  Users,
 } from 'lucide-react';
 import { apiRequest, ApiError } from '../../api/client';
 import { useAuth } from '../../context/AuthContext';
@@ -30,7 +29,6 @@ import type {
   BoothGeospatialOut,
   BoothOperationalMapItemOut,
   ConstituencyBoothsGeospatialOut,
-  ConstituencyCadreGeospatialOut,
   ConstituencyGeometryOut,
   ConstituencyLayersOut,
   ConstituencyOperationalMapOut,
@@ -76,7 +74,6 @@ export function GeospatialWorkspace() {
   const [operational, setOperational] = useState<ConstituencyOperationalMapOut | null>(null);
   const [quality, setQuality] = useState<GeographicQualityOut | null>(null);
   const [layersData, setLayersData] = useState<ConstituencyLayersOut | null>(null);
-  const [cadreData, setCadreData] = useState<ConstituencyCadreGeospatialOut | null>(null);
   const [dailyPlanner, setDailyPlanner] = useState<DailyPlannerView | null>(null);
   const [dailyError, setDailyError] = useState<string | null>(null);
 
@@ -93,7 +90,6 @@ export function GeospatialWorkspace() {
     visit_progression: false,
     elector_aggregates: true,
     data_quality: true,
-    cadre_locations: true,
   });
 
   const [previewPin, setPreviewPin] = useState<{
@@ -142,7 +138,7 @@ export function GeospatialWorkspace() {
       if (periodEnd) opParams.set('period_end', periodEnd);
       const opQs = opParams.toString() ? `?${opParams.toString()}` : '';
 
-      const [geomRes, boothsRes, opRes, qualRes, layersRes, cadresRes] = await Promise.all([
+      const [geomRes, boothsRes, opRes, qualRes, layersRes] = await Promise.all([
         apiRequest<ConstituencyGeometryOut>(
           `/geospatial/constituencies/${constituencyId}/geometry`
         ),
@@ -158,9 +154,6 @@ export function GeospatialWorkspace() {
         apiRequest<ConstituencyLayersOut>(
           `/geospatial/constituencies/${constituencyId}/layers`
         ),
-        apiRequest<ConstituencyCadreGeospatialOut>(
-          `/geospatial/constituencies/${constituencyId}/cadres`
-        ).catch(() => null),
       ]);
 
       setGeometry(geomRes);
@@ -168,7 +161,6 @@ export function GeospatialWorkspace() {
       setOperational(opRes);
       setQuality(qualRes);
       setLayersData(layersRes);
-      setCadreData(cadresRes);
     } catch (err) {
       setError(
         err instanceof ApiError ? err.message : 'Failed to load geospatial intelligence data.'
@@ -191,14 +183,6 @@ export function GeospatialWorkspace() {
     }
     return map;
   }, [operational]);
-
-  const cadreCountByBoothId = useMemo(() => {
-    const map: Record<string, number> = {};
-    for (const item of cadreData?.booths || []) {
-      map[item.booth_id] = item.cadre_count;
-    }
-    return map;
-  }, [cadreData]);
 
   const filteredBooths = useMemo(() => {
     const q = deferredSearch.trim().toLowerCase();
@@ -432,7 +416,6 @@ export function GeospatialWorkspace() {
             constituencyGeometry={geometry}
             booths={booths}
             operationalByBoothId={operationalByBoothId}
-            cadreData={cadreData}
             selectedBoothId={selectedBoothId}
             onSelectBooth={setSelectedBoothId}
             visibility={visibility}
@@ -489,7 +472,6 @@ export function GeospatialWorkspace() {
                 setSelectedBoothId(null);
                 setPreviewPin(null);
                 setMapPickMode(false);
-                setCadreData(null);
               }}
               className="mapu-select w-full h-9 text-xs font-semibold text-mapu-navy"
             >
@@ -586,7 +568,6 @@ export function GeospatialWorkspace() {
                       const stateColor = operationalStateColor(
                         op?.operational_state || 'no_operational_data'
                       );
-                      const cadreCount = cadreCountByBoothId[b.booth_id] ?? 0;
                       return (
                         <button
                           key={b.booth_id}
@@ -606,24 +587,16 @@ export function GeospatialWorkspace() {
                               />
                               {b.booth_code}
                             </span>
-                            <span className="inline-flex items-center gap-1.5 shrink-0">
-                              {cadreCount > 0 && (
-                                <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-violet-50 border border-violet-200 text-[10px] font-mono font-bold text-violet-900">
-                                  <Users className="w-2.5 h-2.5" />
-                                  {cadreCount}
-                                </span>
-                              )}
-                              <StatusPill
-                                label={b.coordinate_status}
-                                tone={
-                                  b.coordinate_status === 'verified'
-                                    ? 'emerald'
-                                    : b.coordinate_status === 'candidate'
-                                      ? 'gold'
-                                      : 'slate'
-                                }
-                              />
-                            </span>
+                            <StatusPill
+                              label={b.coordinate_status}
+                              tone={
+                                b.coordinate_status === 'verified'
+                                  ? 'emerald'
+                                  : b.coordinate_status === 'candidate'
+                                    ? 'gold'
+                                    : 'slate'
+                              }
+                            />
                           </div>
                           <div className="text-[11.5px] font-medium text-mapu-text leading-snug line-clamp-2">
                             {b.polling_station_name}
@@ -702,10 +675,8 @@ export function GeospatialWorkspace() {
             selectedOperational={selectedOperational}
             constituencyGeometry={geometry}
             constituencyOperational={operational}
-            cadreData={cadreData}
             quality={quality}
             isAdmin={isAdmin}
-            onSelectBooth={setSelectedBoothId}
             onClearBooth={() => setSelectedBoothId(null)}
             onOpenVerifyForBooth={handleOpenVerifyForBooth}
             onAskGappa={() => setGappaOpen(true)}

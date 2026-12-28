@@ -14,14 +14,12 @@ import {
 } from 'lucide-react';
 import { apiRequest, ApiError } from '../../api/client';
 import { Button, StatusPill } from '../ui/EnterprisePrimitives';
-import { BoothCadreCard, CadreConstituencyCard } from './CadreGeospatialSections';
 import { GeographicQualityPanel } from './GeographicQualityPanel';
 import { operationalStateLabel } from './mapLayers';
 import type {
   BoothGeospatialOut,
   BoothOperationalMapItemOut,
   BoothVoterListOut,
-  ConstituencyCadreGeospatialOut,
   ConstituencyGeometryOut,
   ConstituencyOperationalMapOut,
   GeographicQualityOut,
@@ -34,9 +32,7 @@ interface CandidateBoothAnalysisPanelProps {
   selectedOperational: BoothOperationalMapItemOut | null;
   constituencyGeometry: ConstituencyGeometryOut | null;
   constituencyOperational: ConstituencyOperationalMapOut | null;
-  cadreData: ConstituencyCadreGeospatialOut | null;
   quality: GeographicQualityOut | null;
-  onSelectBooth?: (boothId: string) => void;
   onClearBooth: () => void;
 }
 
@@ -48,15 +44,11 @@ function formatProgress(count: number, pct: number | null | undefined): string {
 function ConstituencyOverview({
   constituencyGeometry,
   constituencyOperational,
-  cadreData,
   quality,
-  onSelectBooth,
 }: {
   constituencyGeometry: ConstituencyGeometryOut | null;
   constituencyOperational: ConstituencyOperationalMapOut | null;
-  cadreData: ConstituencyCadreGeospatialOut | null;
   quality: GeographicQualityOut | null;
-  onSelectBooth?: (boothId: string) => void;
 }) {
   const elec = constituencyOperational?.elector_summary;
 
@@ -169,8 +161,6 @@ function ConstituencyOverview({
         </div>
       )}
 
-      <CadreConstituencyCard cadreData={cadreData} onSelectBooth={onSelectBooth} />
-
       <GeographicQualityPanel quality={quality} />
     </div>
   );
@@ -179,12 +169,10 @@ function ConstituencyOverview({
 function SelectedBoothAnalysis({
   booth,
   operational,
-  cadreData,
   onClearBooth,
 }: {
   booth: BoothGeospatialOut;
   operational: BoothOperationalMapItemOut | null;
-  cadreData: ConstituencyCadreGeospatialOut | null;
   onClearBooth: () => void;
 }) {
   const [voterGender, setVoterGender] = useState<'all' | 'male' | 'female'>('all');
@@ -470,9 +458,6 @@ function SelectedBoothAnalysis({
         )}
       </div>
 
-      {/* Party Cadres mapped to this booth */}
-      <BoothCadreCard boothId={booth.booth_id} cadreData={cadreData} />
-
       {/* Booth Analysis (aggregate only) */}
       <div className="rounded-lg border border-mapu-border bg-white p-3 space-y-2.5 text-xs">
         <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-mapu-navy">
@@ -599,9 +584,7 @@ export function CandidateBoothAnalysisPanel({
   selectedOperational,
   constituencyGeometry,
   constituencyOperational,
-  cadreData,
   quality,
-  onSelectBooth,
   onClearBooth,
 }: CandidateBoothAnalysisPanelProps) {
   if (!selectedBooth) {
@@ -609,9 +592,7 @@ export function CandidateBoothAnalysisPanel({
       <ConstituencyOverview
         constituencyGeometry={constituencyGeometry}
         constituencyOperational={constituencyOperational}
-        cadreData={cadreData}
         quality={quality}
-        onSelectBooth={onSelectBooth}
       />
     );
   }
@@ -621,7 +602,6 @@ export function CandidateBoothAnalysisPanel({
       key={selectedBooth.booth_id}
       booth={selectedBooth}
       operational={selectedOperational}
-      cadreData={cadreData}
       onClearBooth={onClearBooth}
     />
   );

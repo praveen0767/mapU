@@ -160,12 +160,7 @@ def test_candidate_portal_rbacs_and_research_summary_workflow(
     assert (
         api_client.get(f"/api/v1/geospatial/constituencies/{const.id}/quality").status_code == 200
     )
-    geo_layers = api_client.get(f"/api/v1/geospatial/constituencies/{const.id}/layers")
-    assert geo_layers.status_code == 200
-    assert "cadre_locations" in {layer["layer_id"] for layer in geo_layers.json()["layers"]}
-    geo_cadres = api_client.get(f"/api/v1/geospatial/constituencies/{const.id}/cadres")
-    assert geo_cadres.status_code == 200, geo_cadres.text
-    assert geo_cadres.json()["constituency_id"] == str(const.id)
+    assert api_client.get(f"/api/v1/geospatial/constituencies/{const.id}/layers").status_code == 200
     voters = api_client.get(f"/api/v1/geospatial/booths/{booth.id}/voters", params={"limit": 5})
     assert voters.status_code == 200, voters.text
     voters_body = voters.json()
@@ -182,10 +177,6 @@ def test_candidate_portal_rbacs_and_research_summary_workflow(
     # Candidate is denied out-of-scope constituency/booth data
     assert (
         api_client.get(f"/api/v1/geospatial/constituencies/{outside_const.id}/booths").status_code
-        == 403
-    )
-    assert (
-        api_client.get(f"/api/v1/geospatial/constituencies/{outside_const.id}/cadres").status_code
         == 403
     )
     assert api_client.get(f"/api/v1/geospatial/booths/{outside_booth.id}/voters").status_code == 403

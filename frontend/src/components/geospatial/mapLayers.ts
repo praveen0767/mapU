@@ -3,7 +3,6 @@ import type {
   ActiveMarkerMode,
   BoothGeospatialOut,
   BoothOperationalMapItemOut,
-  ConstituencyCadreGeospatialOut,
   ConstituencyGeometryOut,
 } from './types';
 
@@ -13,7 +12,6 @@ export const SOURCE_OUTSIDE_MASK = 'mapu-outside-mask';
 export const SOURCE_BOUNDARY = 'mapu-constituency-boundary';
 export const SOURCE_BOOTH_VERIFIED = 'mapu-booth-verified-points';
 export const SOURCE_BOOTH_CANDIDATE = 'mapu-booth-candidate-points';
-export const SOURCE_CADRE_PRESENCE = 'mapu-cadre-presence-points';
 
 export const LAYER_OUTSIDE_MASK = 'mapu-outside-mask-fill';
 export const LAYER_BOUNDARY_FILL = 'mapu-boundary-fill';
@@ -24,9 +22,6 @@ export const LAYER_BOOTH_CIRCLES = 'mapu-booth-circles';
 export const LAYER_BOOTH_LABELS = 'mapu-booth-labels';
 export const LAYER_CANDIDATE_RING = 'mapu-candidate-ring';
 export const LAYER_CANDIDATE_DOT = 'mapu-candidate-dot';
-export const LAYER_CADRE_RING = 'mapu-cadre-ring';
-export const LAYER_CADRE_BADGE = 'mapu-cadre-badge';
-export const LAYER_CADRE_LABELS = 'mapu-cadre-count-labels';
 
 function signedRingArea(ring: GeoJSON.Position[]): number {
   let area = 0;
@@ -165,53 +160,6 @@ export function buildVerifiedBoothFeatureCollection(
     });
   }
   return { type: 'FeatureCollection', features };
-}
-
-export function buildCadrePresenceFeatureCollection(
-  cadreData: ConstituencyCadreGeospatialOut | null | undefined
-): GeoJSON.FeatureCollection {
-  const features: GeoJSON.Feature[] = [];
-  for (const b of cadreData?.booths || []) {
-    if (
-      b.coordinate_status !== 'verified' ||
-      b.longitude === null ||
-      b.latitude === null ||
-      b.cadre_count <= 0
-    ) {
-      continue;
-    }
-    features.push({
-      type: 'Feature',
-      id: b.booth_id,
-      geometry: {
-        type: 'Point',
-        coordinates: [b.longitude, b.latitude],
-      },
-      properties: {
-        id: b.booth_id,
-        booth_id: b.booth_id,
-        booth_code: b.booth_code,
-        booth_num: String(b.booth_number),
-        cadre_count: b.cadre_count,
-        villages: b.villages.join(', '),
-      },
-    });
-  }
-  return { type: 'FeatureCollection', features };
-}
-
-export function getCadreBadgeColorExpression(): maplibregl.ExpressionSpecification {
-  return ['step', ['get', 'cadre_count'], '#7C3AED', 5, '#6D28D9', 15, '#4C1D95'];
-}
-
-export function getCadreBadgeRadiusExpression(): maplibregl.ExpressionSpecification {
-  return ['step', ['get', 'cadre_count'], 8, 5, 9, 15, 10.5];
-}
-
-export function cadreDensityColor(count: number): string {
-  if (count >= 15) return '#4C1D95';
-  if (count >= 5) return '#6D28D9';
-  return '#7C3AED';
 }
 
 export function buildCandidateBoothFeatureCollection(

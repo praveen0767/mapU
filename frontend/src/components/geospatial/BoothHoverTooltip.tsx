@@ -15,8 +15,8 @@ function formatPctOrUnavailable(val: number | null | undefined, num: number, den
 export function BoothHoverTooltip({ hover }: BoothHoverTooltipProps) {
   if (!hover) return null;
 
-  const boxW = hover.kind === 'constituency' ? 280 : hover.kind === 'cadre' ? 304 : 344;
-  const boxH = hover.kind === 'constituency' ? 120 : hover.kind === 'cadre' ? 260 : 320;
+  const boxW = hover.kind === 'constituency' ? 280 : 344;
+  const boxH = hover.kind === 'constituency' ? 120 : 320;
   const cw = hover.containerWidth || 720;
   const ch = hover.containerHeight || 560;
 
@@ -51,62 +51,6 @@ export function BoothHoverTooltip({ hover }: BoothHoverTooltipProps) {
         </div>
         <div className="pt-1 border-t border-mapu-border text-[10px] text-mapu-muted">
           Hover any numbered booth pin (1–48) to inspect Male &amp; Female voters.
-        </div>
-      </div>
-    );
-  }
-
-  if (hover.kind === 'cadre' && hover.cadre) {
-    const c = hover.cadre;
-    const mapped = c.longitude !== null && c.latitude !== null;
-    return (
-      <div
-        style={style}
-        className="absolute z-30 pointer-events-none w-[304px] rounded-lg border border-violet-300 bg-white/97 backdrop-blur-xs shadow-2xl p-3 text-xs space-y-2"
-      >
-        <div className="flex items-start justify-between gap-2">
-          <div className="min-w-0">
-            <div className="font-mono font-bold text-violet-900">{c.booth_code}</div>
-            <div className="font-semibold text-mapu-text leading-snug line-clamp-2">
-              {c.polling_station_name}
-            </div>
-          </div>
-          <span className="shrink-0 px-1.5 py-0.5 rounded bg-violet-100 border border-violet-200 text-violet-900 font-mono text-[10px] font-bold">
-            {c.cadre_count} {c.cadre_count === 1 ? 'cadre' : 'cadres'}
-          </span>
-        </div>
-
-        <div className="text-[10px] text-mapu-muted">
-          {mapped
-            ? 'Plotted at this polling station’s verified coordinate.'
-            : 'Unmapped booth — no verified coordinate for map placement.'}
-        </div>
-
-        <div className="pt-1.5 border-t border-mapu-border space-y-1">
-          <div className="text-[10px] font-bold uppercase tracking-wider text-violet-900">
-            Party Cadre Members
-          </div>
-          {c.cadres.length > 0 ? (
-            <ul className="space-y-0.5 text-[10px] text-slate-800 leading-tight">
-              {c.cadres.slice(0, 5).map((m) => (
-                <li key={m.id} className="truncate">
-                  • {m.full_name}{' '}
-                  <span className="text-mapu-muted">({m.village})</span>
-                </li>
-              ))}
-              {c.cadres.length > 5 && (
-                <li className="text-[9px] font-semibold text-violet-800 pt-0.5">
-                  +{c.cadres.length - 5} more (click badge)
-                </li>
-              )}
-            </ul>
-          ) : (
-            <div className="text-[10px] text-mapu-muted italic">No cadre names available.</div>
-          )}
-        </div>
-
-        <div className="pt-1 border-t border-mapu-border text-[10px] text-mapu-muted">
-          Click the purple badge to open this booth&rsquo;s cadre list and booth analysis.
         </div>
       </div>
     );
@@ -209,18 +153,6 @@ export function BoothHoverTooltip({ hover }: BoothHoverTooltipProps) {
               ? `${formatPctOrUnavailable(op.visit_1_pct, op.submitted_v1, op.assigned_references)} · V2 ${op.submitted_v2}`
               : 'Unavailable'}
           </span>
-          {hover.cadre && hover.cadre.cadre_count > 0 && (
-            <>
-              <span className="text-mapu-muted">Party Cadres</span>
-              <span className="font-semibold text-violet-900 text-right">
-                {hover.cadre.cadre_count}{' '}
-                {hover.cadre.cadre_count === 1 ? 'cadre' : 'cadres'}
-                {hover.cadre.villages.length > 0
-                  ? ` · ${hover.cadre.villages.slice(0, 2).join(', ')}`
-                  : ''}
-              </span>
-            </>
-          )}
         </div>
       </div>
     );

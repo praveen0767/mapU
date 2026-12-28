@@ -239,44 +239,6 @@ class ConstituencyLayersOut(BaseModel):
     layers: list[MapLayerConfigOut]
 
 
-class CadreGeospatialMemberOut(BaseModel):
-    id: UUID
-    serial_number: int
-    full_name: str
-    village: str
-    phone_number: str
-    source_reference: str | None
-    updated_at: datetime
-
-
-class BoothCadreGeospatialOut(BaseModel):
-    booth_id: UUID
-    booth_code: str
-    booth_number: int
-    polling_station_name: str
-    booth_short: str
-    longitude: float | None
-    latitude: float | None
-    coordinate_status: CoordinateStatus
-    within_constituency_boundary: bool | None
-    cadre_count: int
-    villages: list[str]
-    cadres: list[CadreGeospatialMemberOut]
-
-
-class ConstituencyCadreGeospatialOut(BaseModel):
-    constituency_id: UUID
-    constituency_code: str
-    constituency_name: str
-    generated_at: datetime
-    total_cadres: int
-    booths_with_cadres: int
-    mapped_booths: int
-    unmapped_booths: int
-    villages: list[str]
-    booths: list[BoothCadreGeospatialOut]
-
-
 class BoothCandidateCoordinateIn(BaseModel):
     longitude: float = Field(..., ge=-180.0, le=180.0)
     latitude: float = Field(..., ge=-90.0, le=90.0)
