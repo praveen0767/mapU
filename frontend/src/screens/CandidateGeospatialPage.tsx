@@ -405,7 +405,7 @@ export function CandidateGeospatialPage() {
             {/* LEFT — Booths & Colour Grading / Layers */}
             <aside
               id="candidate-map-controls"
-              className="order-2 xl:order-1 mapu-panel p-3 space-y-3 xl:max-h-[740px] xl:flex xl:flex-col"
+              className="order-2 xl:order-1 mapu-panel p-3 space-y-3 xl:h-[calc(100vh-225px)] xl:min-h-[480px] xl:flex xl:flex-col"
             >
               <div className="grid grid-cols-2 gap-1 p-0.5 rounded-md bg-mapu-surface border border-mapu-border">
                 <button
@@ -537,7 +537,7 @@ export function CandidateGeospatialPage() {
             {/* RIGHT — Booth Voter Roster & Aggregate Booth Analysis */}
             <aside
               id="candidate-booth-analysis"
-              className="order-3 mapu-panel p-3.5 xl:max-h-[740px] xl:overflow-y-auto"
+              className="order-3 mapu-panel p-3.5 xl:h-[calc(100vh-225px)] xl:min-h-[480px] xl:overflow-y-auto"
             >
               <CandidateBoothAnalysisPanel
                 selectedBooth={selectedBooth}

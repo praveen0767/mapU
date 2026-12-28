@@ -1,23 +1,21 @@
 'use client';
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
   Download,
+  MapPin,
+  MessageCircle,
   Phone,
   RefreshCw,
   Search,
   ShieldCheck,
   Users,
+  X,
 } from 'lucide-react';
 import { apiRequest, ApiError } from '../api/client';
-import {
-  KpiTile,
-  PageHeader,
-  StatusPill,
-  TableSkeleton,
-} from '../components/ui/EnterprisePrimitives';
+import { StatusPill, TableSkeleton } from '../components/ui/EnterprisePrimitives';
 import type { CadreDirectory, CadreMember } from '../types';
 
 const PAGE_SIZE = 50;
@@ -44,6 +42,8 @@ export function CadreDirectoryPage({ portal = 'admin' }: CadreDirectoryPageProps
   const [village, setVillage] = useState('all');
   const [boothId, setBoothId] = useState('');
   const [page, setPage] = useState(0);
+  const [selectedCadre, setSelectedCadre] = useState<CadreMember | null>(null);
+  const [locatedBoothCode, setLocatedBoothCode] = useState<string | null>(null);
 
   const loadCadres = useCallback(async () => {
     setLoading(true);
@@ -69,7 +69,7 @@ export function CadreDirectoryPage({ portal = 'admin' }: CadreDirectoryPageProps
   }, [searchQuery, village, boothId, page]);
 
   useEffect(() => {
-    loadCadres();
+    void loadCadres();
   }, [loadCadres]);
 
   const exportParams = new URLSearchParams();
@@ -84,127 +84,104 @@ export function CadreDirectoryPage({ portal = 'admin' }: CadreDirectoryPageProps
     ? Math.min(page * PAGE_SIZE + directory.items.length, directory.total)
     : 0;
 
-  return (
-    <div className="space-y-6">
-      <PageHeader
-        eyebrow={
-          isCandidatePortal
-            ? 'Candidate Portal · Party Organisation'
-            : 'Admin & Political Researcher · Restricted Directory'
-        }
-        title="Party Cadre Directory"
-        subtitle={
-          isCandidatePortal
-            ? 'Party cadre members mapped to villages and polling booths across your authorised constituency. Search, filter, and export the directory for constituency coordination.'
-            : 'Verified party cadre members organised by Village and Booth for internal coordination (Admin and Political Researcher access only).'
-        }
-        actions={
-          <>
-            <a
-              href={exportUrl}
-              className="h-9 inline-flex items-center gap-1.5 px-3 rounded-md border border-mapu-border bg-white text-xs font-semibold text-mapu-navy hover:bg-mapu-canvas"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>Export CSV</span>
-            </a>
-            <button
-              type="button"
-              onClick={loadCadres}
-              disabled={loading}
-              className="h-9 inline-flex items-center gap-1.5 px-3.5 rounded-md bg-mapu-navy text-xs font-semibold text-white hover:bg-mapu-secondary disabled:opacity-50"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-              <span>Refresh</span>
-            </button>
-          </>
-        }
-      />
+  const boothGroups = useMemo(() => {
+    if (!directory) return [];
+    const map = new Map<
+      string,
+      { booth_code: string; booth_id: string | null; booth_short: string; members: CadreMember[] }
+    >();
+    for (const item of directory.items) {
+      const key = item.booth_code || 'Unmapped';
+      const existing = map.get(key);
+      if (existing) {
+        existing.members.push(item);
+      } else {
+        map.set(key, {
+          booth_code: key,
+          booth_id: item.booth_id ?? null,
+          booth_short: item.booth_short || key,
+          members: [item],
+        });
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => a.booth_code.localeCompare(b.booth_code));
+  }, [directory]);
 
-      {isCandidatePortal && (
-        <div className="rounded-lg border border-mapu-navy/15 bg-mapu-tint/60 px-3.5 py-2.5 text-[11.5px] text-mapu-navy flex items-start gap-2">
-          <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5" />
-          <span>
-            Read-only directory scoped to your authorised constituency. Contact details are shown
-            for party cadre coordination only.
-          </span>
+  return (
+    <div className="xl:h-[calc(100vh-88px)] xl:overflow-hidden flex flex-col gap-3">
+      {/* Glassmorphic Command Header */}
+      <header className="shrink-0 rounded-xl border border-mapu-border bg-white/85 backdrop-blur-md px-4 py-2.5 shadow-xs flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="w-9 h-9 rounded-lg bg-mapu-navy text-white flex items-center justify-center shrink-0">
+            <Users className="w-4 h-4" />
+          </div>
+          <div className="min-w-0">
+            <div className="text-[10px] font-bold uppercase tracking-wider text-mapu-muted">
+              {isCandidatePortal
+                ? 'Candidate Portal · Party Organisation'
+                : 'Admin & Political Researcher · Restricted Directory'}
+            </div>
+            <h1 className="text-base font-bold text-mapu-navy truncate">Party Cadre Directory</h1>
+          </div>
         </div>
-      )}
+
+        <div className="flex flex-wrap items-center gap-2">
+          {directory && (
+            <div className="hidden md:flex items-center gap-1.5 text-xs">
+              <span className="rounded-lg border border-mapu-border bg-mapu-canvas px-2.5 py-1 font-semibold text-mapu-navy">
+                {directory.total} Cadres
+              </span>
+              <span className="rounded-lg border border-mapu-border bg-mapu-canvas px-2.5 py-1 font-semibold text-mapu-navy">
+                {directory.villages.length} Villages
+              </span>
+              <span className="rounded-lg border border-mapu-border bg-mapu-canvas px-2.5 py-1 font-semibold text-mapu-navy">
+                {directory.booths.length} Booths
+              </span>
+            </div>
+          )}
+          <a
+            href={exportUrl}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-mapu-border bg-white px-3 py-1.5 text-xs font-semibold text-mapu-navy hover:bg-mapu-canvas transition-colors"
+          >
+            <Download className="w-3.5 h-3.5" />
+            Export CSV
+          </a>
+          <button
+            type="button"
+            onClick={() => void loadCadres()}
+            disabled={loading}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-mapu-navy px-3 py-1.5 text-xs font-semibold text-white hover:bg-mapu-navy/90 disabled:opacity-50 transition-colors"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            Refresh
+          </button>
+        </div>
+      </header>
 
       {error && (
         <div
           role="alert"
-          className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-mapu-red/30 bg-red-50 px-4 py-3 text-xs text-mapu-red"
+          className="shrink-0 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs text-rose-800 flex items-center justify-between gap-2"
         >
-          <div>
-            <p className="font-semibold">Cadre directory could not be loaded.</p>
-            <p className="mt-1">{error.message}</p>
-            <p className="mt-1 font-mono text-[10px]">
-              {error.code}
-              {error.requestId ? ` · Request ID ${error.requestId}` : ''}
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={loadCadres}
-            disabled={loading}
-            className="h-8 rounded border border-mapu-red/30 bg-white px-3 font-semibold disabled:opacity-50"
-          >
-            {loading ? 'Retrying…' : 'Try again'}
+          <span>{error.message}</span>
+          <button type="button" onClick={() => void loadCadres()} className="font-bold underline">
+            Retry
           </button>
         </div>
       )}
 
-      {/* Summary KPIs */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-        <KpiTile
-          label="Matching Cadres"
-          value={directory?.total ?? 0}
-          subtext="Party cadre members in current filter"
-          accent="navy"
-        />
-        <KpiTile
-          label="Villages Covered"
-          value={directory?.villages.length ?? 0}
-          subtext={directory?.villages.join(', ') || '—'}
-          accent="gold"
-        />
-        <KpiTile
-          label="Booths Covered"
-          value={directory?.booths.length ?? 0}
-          subtext={
-            isCandidatePortal
-              ? 'Mapped within your authorised constituency'
-              : 'Mapped to official Mandrem booths'
-          }
-          accent="emerald"
-        />
-      </div>
-
-      {/* Filter & Table Panel */}
-      <section className="mapu-panel overflow-hidden">
-        <div className="p-4 border-b border-mapu-border space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Users className="w-4 h-4 text-mapu-navy" />
-              <div>
-                <h2 className="text-sm font-bold text-mapu-navy">
-                  Cadre Roster ({directory?.total ?? 0})
-                </h2>
-                <p className="text-[11px] text-mapu-muted">
-                  Name · Village · Phone Number · Booth
-                </p>
-              </div>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
+      {/* Split-Screen Command Body */}
+      <div className="flex-1 min-h-0 grid grid-cols-1 xl:grid-cols-[420px_1fr] gap-3">
+        {/* Left: Compact Scrollable Cadre Side Panel */}
+        <aside className="flex flex-col min-h-[460px] xl:min-h-0 rounded-xl border border-mapu-border bg-white/95 backdrop-blur-md shadow-xs overflow-hidden">
+          <div className="p-3 border-b border-mapu-border space-y-2 bg-mapu-canvas/60">
             <form
               onSubmit={(e) => {
                 e.preventDefault();
                 setPage(0);
                 setSearchQuery(searchInput);
               }}
-              className="flex items-center gap-1.5 flex-1 min-w-[220px] max-w-md"
+              className="flex items-center gap-1.5"
             >
               <div className="relative flex-1">
                 <Search className="w-3.5 h-3.5 text-mapu-muted absolute left-2.5 top-1/2 -translate-y-1/2" />
@@ -212,172 +189,298 @@ export function CadreDirectoryPage({ portal = 'admin' }: CadreDirectoryPageProps
                   type="search"
                   value={searchInput}
                   onChange={(e) => setSearchInput(e.target.value)}
-                  placeholder="Search by name, village, phone, or booth..."
-                  className="h-9 w-full rounded-md border border-mapu-border bg-white pl-8 pr-3 text-xs text-mapu-text"
+                  placeholder="Search name, phone, booth…"
+                  className="w-full rounded-lg border border-mapu-border bg-white pl-8 pr-2.5 py-1.5 text-xs text-mapu-navy focus:border-mapu-navy focus:outline-none"
                 />
               </div>
               <button
                 type="submit"
-                className="h-9 px-3 rounded-md bg-mapu-navy text-xs font-semibold text-white hover:bg-mapu-secondary"
+                className="rounded-lg bg-mapu-navy px-3 py-1.5 text-xs font-semibold text-white"
               >
-                Search
+                Go
               </button>
             </form>
 
-            <select
-              aria-label="Filter by village"
-              value={village}
-              onChange={(e) => {
-                setVillage(e.target.value);
-                setPage(0);
-              }}
-              className="h-9 rounded-md border border-mapu-border bg-white px-2.5 text-xs text-mapu-text"
-            >
-              <option value="all">All Villages</option>
-              {(directory?.villages ?? []).map((v) => (
-                <option key={v} value={v}>
-                  {v}
-                </option>
-              ))}
-            </select>
-
-            <select
-              aria-label="Filter by booth"
-              value={boothId}
-              onChange={(e) => {
-                setBoothId(e.target.value);
-                setPage(0);
-              }}
-              className="h-9 rounded-md border border-mapu-border bg-white px-2.5 text-xs text-mapu-text max-w-[280px]"
-            >
-              <option value="">All Booths</option>
-              {(directory?.booths ?? []).map((b) => (
-                <option key={b.id} value={b.id}>
-                  {b.label}
-                </option>
-              ))}
-            </select>
-
-            {(searchQuery || village !== 'all' || boothId) && (
-              <button
-                type="button"
-                onClick={() => {
-                  setSearchInput('');
-                  setSearchQuery('');
-                  setVillage('all');
-                  setBoothId('');
+            <div className="grid grid-cols-2 gap-1.5">
+              <select
+                value={village}
+                onChange={(e) => {
                   setPage(0);
+                  setVillage(e.target.value);
                 }}
-                className="h-9 px-2.5 rounded-md border border-mapu-border text-xs font-medium text-mapu-muted hover:text-mapu-navy"
+                className="rounded-lg border border-mapu-border bg-white px-2 py-1.5 text-xs text-mapu-navy"
               >
-                Reset
-              </button>
+                <option value="all">All Villages</option>
+                {directory?.villages.map((v) => (
+                  <option key={v} value={v}>
+                    {v}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={boothId}
+                onChange={(e) => {
+                  setPage(0);
+                  setBoothId(e.target.value);
+                }}
+                className="rounded-lg border border-mapu-border bg-white px-2 py-1.5 text-xs text-mapu-navy"
+              >
+                <option value="">All Booths</option>
+                {directory?.booths.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-mapu-border">
+            {loading && !directory ? (
+              <div className="p-3">
+                <TableSkeleton rows={6} />
+              </div>
+            ) : !directory || directory.items.length === 0 ? (
+              <div className="p-6 text-center text-xs text-mapu-muted">
+                No cadre members match the current filter.
+              </div>
+            ) : (
+              directory.items.map((member) => {
+                const isSelected = selectedCadre?.id === member.id;
+                return (
+                  <div
+                    key={member.id}
+                    onClick={() => setSelectedCadre(member)}
+                    className={`p-2.5 flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                      isSelected ? 'bg-mapu-navy/5' : 'hover:bg-mapu-canvas/70'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div className="w-8 h-8 rounded-full bg-mapu-navy/10 text-mapu-navy text-xs font-bold flex items-center justify-center shrink-0">
+                        {cadreInitials(member.full_name)}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-mapu-navy truncate">
+                          {member.full_name}
+                        </div>
+                        <div className="text-[11px] text-mapu-muted truncate">
+                          {member.village} ·{' '}
+                          <span className="font-mono font-semibold text-mapu-navy">
+                            {member.booth_code || 'Unmapped'}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div
+                      className="flex items-center gap-1 shrink-0"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <StatusPill tone="emerald" label="Active" />
+                      {member.phone_number && (
+                        <a
+                          href={`tel:${member.phone_number}`}
+                          title={`Call ${member.full_name}`}
+                          className="p-1.5 rounded-lg border border-mapu-border bg-white text-emerald-700 hover:bg-emerald-50"
+                        >
+                          <Phone className="w-3.5 h-3.5" />
+                        </a>
+                      )}
+                      {member.booth_code && (
+                        <button
+                          type="button"
+                          title={`Locate ${member.booth_code}`}
+                          onClick={() => setLocatedBoothCode(member.booth_code)}
+                          className="p-1.5 rounded-lg border border-mapu-border bg-white text-mapu-navy hover:bg-mapu-canvas"
+                        >
+                          <MapPin className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })
             )}
           </div>
-        </div>
 
-        {loading && !directory ? (
-          <div className="p-4">
-            <TableSkeleton rows={8} cols={5} />
-          </div>
-        ) : error ? null : !directory || directory.items.length === 0 ? (
-          <div className="p-10 text-center text-xs text-mapu-muted">
-            {isCandidatePortal && !searchQuery && village === 'all' && !boothId
-              ? 'No party cadre records are available for your authorised constituency yet.'
-              : 'No party cadre members match the current filters.'}
-          </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-xs">
-              <thead>
-                <tr className="bg-mapu-canvas/80 border-b border-mapu-border text-[11px] font-semibold uppercase tracking-wide text-mapu-muted">
-                  <th className="py-2.5 px-3 whitespace-nowrap">#</th>
-                  <th className="py-2.5 px-3 whitespace-nowrap">Name</th>
-                  <th className="py-2.5 px-3 whitespace-nowrap">Village</th>
-                  <th className="py-2.5 px-3 whitespace-nowrap">Phone Number</th>
-                  <th className="py-2.5 px-3">Booth</th>
-                </tr>
-              </thead>
-              <tbody
-                className={`divide-y divide-mapu-border transition-opacity ${
-                  loading ? 'opacity-60' : ''
-                }`}
-              >
-                {directory.items.map((cm: CadreMember) => (
-                  <tr
-                    key={cm.id}
-                    className="odd:bg-white even:bg-mapu-canvas/35 hover:bg-mapu-tint/50 transition-colors"
-                  >
-                    <td className="py-2.5 px-3 font-mono text-mapu-muted whitespace-nowrap">
-                      {cm.serial_number}
-                    </td>
-                    <td className="py-2.5 px-3 whitespace-nowrap">
-                      <div className="flex items-center gap-2.5">
-                        <span
-                          className="w-7 h-7 rounded-full bg-mapu-tint border border-mapu-navy/15 text-mapu-navy text-[10.5px] font-bold inline-flex items-center justify-center shrink-0"
-                          aria-hidden="true"
-                        >
-                          {cadreInitials(cm.full_name)}
-                        </span>
-                        <span className="font-semibold text-mapu-navy">{cm.full_name}</span>
-                      </div>
-                    </td>
-                    <td className="py-2.5 px-3 whitespace-nowrap">
-                      <StatusPill label={cm.village} tone="navy" showDot={false} />
-                    </td>
-                    <td className="py-2.5 px-3 font-mono whitespace-nowrap">
-                      <a
-                        href={`tel:${cm.phone_number}`}
-                        className="inline-flex items-center gap-1.5 text-mapu-text hover:text-mapu-navy hover:underline"
-                      >
-                        <Phone className="w-3 h-3 text-emerald-700" />
-                        <span>{cm.phone_number}</span>
-                      </a>
-                    </td>
-                    <td className="py-2.5 px-3 max-w-[300px]">
-                      <div
-                        className="font-medium text-mapu-text truncate"
-                        title={`${cm.booth_code} (Booth #${cm.booth_number}) — ${cm.booth_name}`}
-                      >
-                        {cm.booth_short}
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-
-        {directory && directory.total > 0 && (
-          <div className="px-4 py-3 border-t border-mapu-border bg-mapu-canvas/40 flex items-center justify-between text-xs text-mapu-muted">
+          {/* Pagination Footer */}
+          <div className="p-2.5 border-t border-mapu-border bg-mapu-canvas/60 flex items-center justify-between text-[11px] text-mapu-muted">
             <span>
-              Showing {rangeStart}–{rangeEnd} of {directory.total} cadres · Page {page + 1} of{' '}
-              {totalPages}
+              {rangeStart}–{rangeEnd} of {directory?.total ?? 0}
             </span>
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1">
               <button
                 type="button"
                 disabled={page === 0}
                 onClick={() => setPage((p) => Math.max(0, p - 1))}
-                className="h-8 px-2.5 inline-flex items-center gap-1 rounded border border-mapu-border bg-white text-mapu-navy disabled:opacity-40"
+                className="p-1 rounded border border-mapu-border bg-white disabled:opacity-40"
               >
                 <ChevronLeft className="w-3.5 h-3.5" />
-                <span>Prev</span>
               </button>
+              <span className="px-1.5 font-semibold text-mapu-navy">
+                {page + 1}/{totalPages}
+              </span>
               <button
                 type="button"
                 disabled={page + 1 >= totalPages}
                 onClick={() => setPage((p) => p + 1)}
-                className="h-8 px-2.5 inline-flex items-center gap-1 rounded border border-mapu-border bg-white text-mapu-navy disabled:opacity-40"
+                className="p-1 rounded border border-mapu-border bg-white disabled:opacity-40"
               >
-                <span>Next</span>
                 <ChevronRight className="w-3.5 h-3.5" />
               </button>
             </div>
           </div>
-        )}
-      </section>
+        </aside>
+
+        {/* Right: Booth Coverage Command Grid */}
+        <section className="relative min-h-[360px] xl:min-h-0 rounded-xl border border-mapu-border bg-white shadow-xs flex flex-col overflow-hidden">
+          <div className="px-4 py-3 border-b border-mapu-border bg-mapu-canvas/50 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <ShieldCheck className="w-4 h-4 text-mapu-navy" />
+              <span className="text-xs font-bold uppercase tracking-wide text-mapu-navy">
+                Booth-Wise Cadre Coverage ({boothGroups.length} booths)
+              </span>
+            </div>
+            {locatedBoothCode && (
+              <button
+                type="button"
+                onClick={() => setLocatedBoothCode(null)}
+                className="text-[11px] font-semibold text-mapu-navy underline"
+              >
+                Clear highlight ({locatedBoothCode})
+              </button>
+            )}
+          </div>
+
+          <div className="flex-1 min-h-0 overflow-y-auto p-4 grid grid-cols-1 md:grid-cols-2 2xl:grid-cols-3 gap-3 content-start">
+            {boothGroups.map((grp) => {
+              const isHighlighted = locatedBoothCode === grp.booth_code;
+              return (
+                <div
+                  key={grp.booth_code}
+                  className={`rounded-xl border p-3 space-y-2 transition-all ${
+                    isHighlighted
+                      ? 'border-mapu-navy ring-2 ring-mapu-navy/20 bg-mapu-navy/5'
+                      : 'border-mapu-border bg-white hover:border-mapu-navy/40'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-xs font-mono font-bold text-mapu-navy">
+                        {grp.booth_code}
+                      </div>
+                      <div className="text-[11px] text-mapu-muted truncate">{grp.booth_short}</div>
+                    </div>
+                    <span className="shrink-0 rounded-full bg-mapu-navy text-white px-2 py-0.5 text-[10px] font-bold">
+                      {grp.members.length}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {grp.members.slice(0, 4).map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => setSelectedCadre(m)}
+                        className="rounded-md border border-mapu-border bg-mapu-canvas px-2 py-0.5 text-[11px] font-medium text-mapu-navy hover:bg-white truncate max-w-[150px]"
+                      >
+                        {m.full_name}
+                      </button>
+                    ))}
+                    {grp.members.length > 4 && (
+                      <span className="text-[11px] text-mapu-muted px-1 py-0.5">
+                        +{grp.members.length - 4} more
+                      </span>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Progressive Disclosure Slide-Over Detail Drawer */}
+          {selectedCadre && (
+            <div className="absolute inset-y-0 right-0 w-full sm:w-80 bg-white/95 backdrop-blur-md border-l border-mapu-border shadow-xl p-4 flex flex-col justify-between z-20">
+              <div className="space-y-4">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-10 h-10 rounded-full bg-mapu-navy text-white text-sm font-bold flex items-center justify-center">
+                      {cadreInitials(selectedCadre.full_name)}
+                    </div>
+                    <div>
+                      <h2 className="text-sm font-bold text-mapu-navy">
+                        {selectedCadre.full_name}
+                      </h2>
+                      <StatusPill tone="emerald" label="Active Cadre" />
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedCadre(null)}
+                    className="p-1 rounded-lg border border-mapu-border text-mapu-muted hover:text-mapu-navy"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <dl className="space-y-2.5 text-xs border-t border-mapu-border pt-3">
+                  <div>
+                    <dt className="text-[10px] font-bold uppercase text-mapu-muted">Village</dt>
+                    <dd className="font-semibold text-mapu-navy mt-0.5">{selectedCadre.village}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-[10px] font-bold uppercase text-mapu-muted">
+                      Assigned Booth
+                    </dt>
+                    <dd className="font-semibold text-mapu-navy mt-0.5">
+                      {selectedCadre.booth_short || selectedCadre.booth_code || 'Unmapped'}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-[10px] font-bold uppercase text-mapu-muted">Phone</dt>
+                    <dd className="font-mono font-semibold text-mapu-navy mt-0.5">
+                      {selectedCadre.phone_number || 'Not recorded'}
+                    </dd>
+                  </div>
+                </dl>
+              </div>
+
+              <div className="space-y-2 pt-3 border-t border-mapu-border">
+                {selectedCadre.phone_number && (
+                  <div className="grid grid-cols-2 gap-2">
+                    <a
+                      href={`tel:${selectedCadre.phone_number}`}
+                      className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-700"
+                    >
+                      <Phone className="w-3.5 h-3.5" />
+                      Call
+                    </a>
+                    <a
+                      href={`https://wa.me/91${selectedCadre.phone_number.replace(/\D/g, '').slice(-10)}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-mapu-border bg-white px-3 py-2 text-xs font-bold text-mapu-navy hover:bg-mapu-canvas"
+                    >
+                      <MessageCircle className="w-3.5 h-3.5" />
+                      WhatsApp
+                    </a>
+                  </div>
+                )}
+                {selectedCadre.booth_code && (
+                  <button
+                    type="button"
+                    onClick={() => setLocatedBoothCode(selectedCadre.booth_code)}
+                    className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-mapu-navy px-3 py-2 text-xs font-bold text-white"
+                  >
+                    <MapPin className="w-3.5 h-3.5" />
+                    Locate {selectedCadre.booth_code}
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+        </section>
+      </div>
     </div>
   );
 }

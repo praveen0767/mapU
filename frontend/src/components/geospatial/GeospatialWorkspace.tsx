@@ -456,7 +456,7 @@ export function GeospatialWorkspace() {
         </section>
 
         {/* LEFT PANEL (Order 2 on mobile, Order 1 on desktop) — Booths, Layers & Verification */}
-        <aside className="order-2 xl:order-1 mapu-panel p-3 space-y-3 xl:max-h-[700px] xl:flex xl:flex-col">
+        <aside className="order-2 xl:order-1 mapu-panel p-3 space-y-3 xl:h-[calc(100vh-225px)] xl:min-h-[480px] xl:flex xl:flex-col">
           <div className="space-y-1">
             <label
               htmlFor="geo-constituency-select"
@@ -668,7 +668,7 @@ export function GeospatialWorkspace() {
         {/* RIGHT PANEL (Order 3) — Contextual Constituency / Booth Intelligence & Quality */}
         <aside
           id="geo-intelligence-panel"
-          className="order-3 mapu-panel p-3.5 xl:max-h-[700px] xl:overflow-y-auto"
+          className="order-3 mapu-panel p-3.5 xl:h-[calc(100vh-225px)] xl:min-h-[480px] xl:overflow-y-auto"
         >
           <BoothDetailPanel
             selectedBooth={selectedBooth}
