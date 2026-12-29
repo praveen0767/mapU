@@ -22,7 +22,7 @@ from mapu_api.modules.consent.models import ConsentDisposition
 from mapu_api.modules.organisation.models import Booth, Constituency, User
 from mapu_api.modules.questionnaires.models import Question, QuestionOption, SurveyVersion
 from mapu_api.modules.surveys.models import Response as SurveyResponse
-from mapu_api.modules.surveys.models import ResponseSelectedOption, Visit
+from mapu_api.modules.surveys.models import ResponseSelectedOption, Visit, VisitElector
 
 IST = ZoneInfo("Asia/Kolkata")
 _FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
@@ -134,6 +134,45 @@ def _consent_eligibility(
     if consent.outcome == "granted":
         return "ELIGIBLE — Explicitly granted", True
     return "NOT VERIFIED — Unknown persisted disposition", False
+
+
+
+def _find_answer_by_key(answers: dict[str, object], key: str) -> str:
+    """Return the non-empty answer for a questionnaire key, regardless of prompt version."""
+    for identity, value in answers.items():
+        if identity.split("|", 1)[0] == key and value not in (None, ""):
+            return str(value).strip()
+    return ""
+
+
+def _format_shared_issue(raw: str | None) -> str:
+    """Decode family shared issue JSON into readable categories and notes."""
+    if not raw:
+        return ""
+    try:
+        parsed = json.loads(raw)
+    except (TypeError, ValueError):
+        return raw.strip()
+    if not isinstance(parsed, dict):
+        return raw.strip()
+    parts: list[str] = []
+    categories = parsed.get("categories")
+    if isinstance(categories, list):
+        parts.extend(str(item).strip() for item in categories if str(item).strip())
+    notes = parsed.get("notes")
+    if isinstance(notes, str) and notes.strip():
+        parts.append(notes.strip())
+    return " | ".join(parts)
+
+
+def _colour_label(value: str | None) -> str:
+    normalized = (value or "").strip().lower()
+    return {
+        "green": "Green",
+        "yellow": "Yellow",
+        "red": "Red",
+        "not_recorded": "Not Recorded",
+    }.get(normalized, "Not Recorded")
 
 
 def build_daily_survey_workbook(
