@@ -531,14 +531,34 @@ def build_daily_survey_workbook(
         ("Total visits", len(rows), "Visits matched under the export filters."),
         ("Submitted visits", submitted, "Submitted status only."),
         ("Draft visits", len(rows) - submitted, "Draft status only."),
-        ("Visits missing voter link", missing_voter, "No primary elector link on the assignment; family participants are checked separately."),
-        ("Visits missing consent", missing_consent, "Answer content is excluded unless consent is explicitly granted."),
+        (
+            "Visits missing voter link",
+            missing_voter,
+            "No primary elector link on the assignment; family participants are checked separately.",
+        ),
+        (
+            "Visits missing consent",
+            missing_consent,
+            "Answer content is excluded unless consent is explicitly granted.",
+        ),
         ("Consent eligible", consent_counts["eligible"], "Persisted grant and eligible workflow state."),
         ("Consent ineligible", consent_counts["ineligible"], "Explicit decline or workflow-ineligible state."),
         ("Consent not verified", consent_counts["not_verified"], "No persisted grant."),
-        ("Voter-linked rows exported", len(operational_rows), "One row per consented voter participant."),
-        ("Rows with unanswered prompts", missing_answers, "Truly missing values are Not Recorded; no answers are fabricated."),
-        ("Response rows withheld", withheld_response_count, "Questionnaire response content excluded when consent is not verified."),
+        (
+            "Voter-linked rows exported",
+            len(operational_rows),
+            "One row per consented voter participant.",
+        ),
+        (
+            "Rows with unanswered prompts",
+            missing_answers,
+            "Truly missing values are Not Recorded; no answers are fabricated.",
+        ),
+        (
+            "Response rows withheld",
+            withheld_response_count,
+            "Questionnaire response content excluded when consent is not verified.",
+        ),
     ]:
         quality.append([safe_excel_cell(value) for value in row])
     _finish_sheet(quality)
