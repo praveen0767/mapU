@@ -40,6 +40,8 @@ import type {
   FamilyFeedback,
   FamilyMapCandidate,
   FamilyMemberInput,
+  FamilyAnswerInput,
+  Question,
   FamilySurveyDetail,
   FamilySurveySummary,
   HouseholdSuggestion,
@@ -180,6 +182,9 @@ export function FamilySurveyPage() {
     categories: [],
     notes: '',
   });
+  const [surveyQuestions, setSurveyQuestions] = useState<Question[]>([]);
+  const [surveyAnswers, setSurveyAnswers] = useState<Record<string, string>>({});
+  const [questionnaireLoadError, setQuestionnaireLoadError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<FamilyFeedback>({
     comments: '',
     suggestions: '',
@@ -238,6 +243,27 @@ export function FamilySurveyPage() {
       follow_up_consent: Boolean(detail.family_feedback?.follow_up_consent),
       contact_phone: detail.family_feedback?.contact_phone ?? '',
     });
+    setSurveyAnswers(
+      Object.fromEntries(
+        (detail.answers ?? [])
+          .filter((answer) => answer.elector_id == null)
+          .map((answer) => [answer.question_id, answer.text_value ?? ''])
+      )
+    );
+    setQuestionnaireLoadError(null);
+    try {
+      const questionnaire = await apiRequest<{ questions: Question[] }>(
+        `/questionnaires/${detail.survey_version_id}`
+      );
+      setSurveyQuestions(questionnaire.questions ?? []);
+    } catch (loadError) {
+      setSurveyQuestions([]);
+      setQuestionnaireLoadError(
+        loadError instanceof ApiError
+          ? loadError.message
+          : 'Unable to load this survey version. Save and submit are paused until questions load.'
+      );
+    }
     setRespondentName(detail.respondent_name ?? '');
     setRespondentNameConsent(Boolean(detail.respondent_name_consent_at));
 
@@ -655,6 +681,13 @@ export function FamilySurveyPage() {
     setError(null);
     setNotice(null);
 
+    if (questionnaireLoadError) {
+      setError('The questionnaire could not be loaded. Reopen this survey or retry before submitting.');
+      setSaving(false);
+      setSubmitting(false);
+      return;
+    }
+
     const idempotencyKey = makeIdempotencyKey(visit.visit_id);
     const payloadMembers: FamilyMemberInput[] = members
       .filter((m) => m.is_primary || m.consent_granted)
@@ -677,6 +710,20 @@ export function FamilySurveyPage() {
       notes: sharedIssues.notes?.trim() || null,
     };
 
+    const familyAnswers: FamilyAnswerInput[] = surveyQuestions
+      .filter((question) =>
+        ['first_priority_issue', 'major_community_issues'].includes(question.question_key)
+      )
+      .filter((question): question is Question & { id: string } => Boolean(question.id))
+      .map((question) => ({
+        question_id: question.id,
+        elector_id: null,
+        option_ids: [],
+        yes_no_value: null,
+        numeric_value: null,
+        text_value: surveyAnswers[question.id]?.trim() || null,
+      }));
+
     const cleanedFeedback: FamilyFeedback = {
       comments: feedback.comments?.trim() || null,
       suggestions: feedback.suggestions?.trim() || null,
@@ -692,6 +739,7 @@ export function FamilySurveyPage() {
       members: payloadMembers,
       sharedBoothIssues: cleanedIssues,
       familyFeedback: cleanedFeedback,
+      answers: familyAnswers,
       submit,
       status: 'pending_sync',
       updatedAt: new Date().toISOString(),
@@ -708,6 +756,7 @@ export function FamilySurveyPage() {
             members: payloadMembers,
             shared_booth_issues: cleanedIssues,
             family_feedback: cleanedFeedback,
+            answers: familyAnswers,
             respondent_name: respondentNameConsent ? respondentName.trim() || null : null,
             respondent_name_consent: respondentNameConsent,
             submit,
@@ -732,6 +781,7 @@ export function FamilySurveyPage() {
         members: payloadMembers,
         sharedBoothIssues: cleanedIssues,
         familyFeedback: cleanedFeedback,
+        answers: familyAnswers,
         submit,
         status: 'failed',
         lastError: msg,
@@ -752,6 +802,9 @@ export function FamilySurveyPage() {
     setPrimaryQuery('');
     setPrimaryResults([]);
     setSharedIssues({ categories: [], notes: '' });
+    setSurveyQuestions([]);
+    setSurveyAnswers({});
+    setQuestionnaireLoadError(null);
     setFeedback({
       comments: '',
       suggestions: '',
@@ -1369,6 +1422,51 @@ export function FamilySurveyPage() {
                   </div>
                 </div>
               ))}
+            </section>
+
+            {/* First-priority and community-issue questionnaire answers */}
+            <section className="rounded-xl border border-mapu-border bg-white p-4 shadow-xs space-y-3">
+              <div>
+                <h3 className="text-sm font-bold text-mapu-navy">Survey Answers</h3>
+                <p className="text-xs text-mapu-muted">
+                  Record the respondent’s answers to the published questionnaire. Blank answers remain unrecorded.
+                </p>
+              </div>
+              {questionnaireLoadError && (
+                <p role="alert" className="text-xs text-rose-700">{questionnaireLoadError}</p>
+              )}
+              {surveyQuestions
+                .filter((question) =>
+                  ['first_priority_issue', 'major_community_issues'].includes(question.question_key)
+                )
+                .sort((a, b) => a.display_order - b.display_order)
+                .map((question) => (
+                  <label key={question.id} className="block space-y-1.5">
+                    <span className="text-xs font-semibold text-mapu-navy">{question.prompt_text}</span>
+                    <textarea
+                      rows={2}
+                      disabled={visit.status === 'submitted' || saving || submitting || Boolean(questionnaireLoadError)}
+                      value={surveyAnswers[question.id ?? ''] ?? ''}
+                      onChange={(event) =>
+                        setSurveyAnswers((previous) => ({
+                          ...previous,
+                          [question.id ?? '']: event.target.value,
+                        }))
+                      }
+                      placeholder="Enter the response recorded from the respondent"
+                      className="w-full rounded-lg border border-mapu-border bg-mapu-canvas px-3 py-2 text-sm text-mapu-navy focus:bg-white focus:outline-none"
+                    />
+                  </label>
+                ))}
+              {!questionnaireLoadError &&
+                surveyQuestions.length > 0 &&
+                !surveyQuestions.some((question) =>
+                  ['first_priority_issue', 'major_community_issues'].includes(question.question_key)
+                ) && (
+                  <p className="text-xs text-amber-800">
+                    This questionnaire version does not contain the expected issue and first-priority fields.
+                  </p>
+                )}
             </section>
 
             {/* Shared Booth Issues */}
