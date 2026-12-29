@@ -179,7 +179,7 @@ export function CadreDirectoryMapPanel({
             <h2 className="text-sm font-bold text-mapu-navy">Cadre Geospatial Presence</h2>
             <p className="text-[11px] text-mapu-muted leading-snug">
               Party cadres grouped by mapped polling booth and plotted at the booth&rsquo;s verified
-              coordinate. Click a purple count badge or booth pin to filter the roster below.
+              coordinate. Click a purple count badge or booth pin to filter the cadre roster.
             </p>
           </div>
         </div>
@@ -324,7 +324,7 @@ export function CadreDirectoryMapPanel({
           <p className="text-[10px] text-mapu-muted leading-snug px-0.5">
             Cadre records carry no separate GPS coordinates; each count badge is plotted at its
             mapped polling station&rsquo;s verified coordinate. Booths without verified coordinates
-            remain in the cadre roster below but are not placed on the map.
+            remain in the cadre roster but are not placed on the map.
           </p>
         </>
       )}

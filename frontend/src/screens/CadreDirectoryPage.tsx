@@ -15,7 +15,9 @@ import {
   X,
 } from 'lucide-react';
 import { apiRequest, ApiError } from '../api/client';
+import { CadreDirectoryMapPanel } from '../components/geospatial/CadreDirectoryMapPanel';
 import { StatusPill, TableSkeleton } from '../components/ui/EnterprisePrimitives';
+import { buildCadreWhatsAppUrl } from '../lib/cadreWhatsApp';
 import type { CadreDirectory, CadreMember } from '../types';
 
 const PAGE_SIZE = 50;
@@ -44,6 +46,8 @@ export function CadreDirectoryPage({ portal = 'admin' }: CadreDirectoryPageProps
   const [page, setPage] = useState(0);
   const [selectedCadre, setSelectedCadre] = useState<CadreMember | null>(null);
   const [locatedBoothCode, setLocatedBoothCode] = useState<string | null>(null);
+  const [constituencyId, setConstituencyId] = useState<string | null>(null);
+  const [rightTab, setRightTab] = useState<'map' | 'booths'>('map');
 
   const loadCadres = useCallback(async () => {
     setLoading(true);
@@ -57,6 +61,9 @@ export function CadreDirectoryPage({ portal = 'admin' }: CadreDirectoryPageProps
       p.set('offset', String(page * PAGE_SIZE));
       const res = await apiRequest<CadreDirectory>(`/cadres?${p.toString()}`);
       setDirectory(res);
+      if (res.items.length > 0) {
+        setConstituencyId(res.items[0].constituency_id);
+      }
     } catch (err) {
       setError(
         err instanceof ApiError
@@ -106,6 +113,14 @@ export function CadreDirectoryPage({ portal = 'admin' }: CadreDirectoryPageProps
     }
     return Array.from(map.values()).sort((a, b) => a.booth_code.localeCompare(b.booth_code));
   }, [directory]);
+
+  const selectedCadreWhatsAppUrl = selectedCadre ? buildCadreWhatsAppUrl(selectedCadre) : null;
+
+  const handleLocateBooth = (boothCode: string) => {
+    setLocatedBoothCode(boothCode);
+    setRightTab('booths');
+    setSelectedCadre(null);
+  };
 
   return (
     <div className="xl:h-[calc(100vh-88px)] xl:overflow-hidden flex flex-col gap-3">
@@ -248,6 +263,7 @@ export function CadreDirectoryPage({ portal = 'admin' }: CadreDirectoryPageProps
             ) : (
               directory.items.map((member) => {
                 const isSelected = selectedCadre?.id === member.id;
+                const whatsAppUrl = buildCadreWhatsAppUrl(member);
                 return (
                   <div
                     key={member.id}
@@ -278,20 +294,23 @@ export function CadreDirectoryPage({ portal = 'admin' }: CadreDirectoryPageProps
                       onClick={(e) => e.stopPropagation()}
                     >
                       <StatusPill tone="emerald" label="Active" />
-                      {member.phone_number && (
+                      {member.phone_number && whatsAppUrl && (
                         <a
-                          href={`tel:${member.phone_number}`}
-                          title={`Call ${member.full_name}`}
+                          href={whatsAppUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          title={`WhatsApp ${member.full_name} (${member.phone_number})`}
+                          aria-label={`Send WhatsApp message to ${member.full_name} at ${member.phone_number}`}
                           className="p-1.5 rounded-lg border border-mapu-border bg-white text-emerald-700 hover:bg-emerald-50"
                         >
-                          <Phone className="w-3.5 h-3.5" />
+                          <MessageCircle className="w-3.5 h-3.5" />
                         </a>
                       )}
                       {member.booth_code && (
                         <button
                           type="button"
                           title={`Locate ${member.booth_code}`}
-                          onClick={() => setLocatedBoothCode(member.booth_code)}
+                          onClick={() => handleLocateBooth(member.booth_code)}
                           className="p-1.5 rounded-lg border border-mapu-border bg-white text-mapu-navy hover:bg-mapu-canvas"
                         >
                           <MapPin className="w-3.5 h-3.5" />
@@ -333,14 +352,42 @@ export function CadreDirectoryPage({ portal = 'admin' }: CadreDirectoryPageProps
           </div>
         </aside>
 
-        {/* Right: Booth Coverage Command Grid */}
+        {/* Right: Geospatial Map & Booth Coverage Command Grid */}
         <section className="relative min-h-[360px] xl:min-h-0 rounded-xl border border-mapu-border bg-white shadow-xs flex flex-col overflow-hidden">
-          <div className="px-4 py-3 border-b border-mapu-border bg-mapu-canvas/50 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <ShieldCheck className="w-4 h-4 text-mapu-navy" />
-              <span className="text-xs font-bold uppercase tracking-wide text-mapu-navy">
-                Booth-Wise Cadre Coverage ({boothGroups.length} booths)
-              </span>
+          <div className="px-4 py-2.5 border-b border-mapu-border bg-mapu-canvas/50 flex flex-wrap items-center justify-between gap-2">
+            <div
+              role="tablist"
+              aria-label="Cadre coverage views"
+              className="inline-flex items-center gap-0.5 rounded-lg border border-mapu-border bg-white p-0.5"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={rightTab === 'map'}
+                onClick={() => setRightTab('map')}
+                className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                  rightTab === 'map'
+                    ? 'bg-mapu-navy text-white shadow-xs'
+                    : 'text-mapu-navy hover:bg-mapu-canvas'
+                }`}
+              >
+                <MapPin className="w-3.5 h-3.5" />
+                Geospatial Map
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={rightTab === 'booths'}
+                onClick={() => setRightTab('booths')}
+                className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                  rightTab === 'booths'
+                    ? 'bg-mapu-navy text-white shadow-xs'
+                    : 'text-mapu-navy hover:bg-mapu-canvas'
+                }`}
+              >
+                <ShieldCheck className="w-3.5 h-3.5" />
+                Booth Coverage ({boothGroups.length})
+              </button>
             </div>
             {locatedBoothCode && (
               <button
@@ -353,50 +400,74 @@ export function CadreDirectoryPage({ portal = 'admin' }: CadreDirectoryPageProps
             )}
           </div>
 
-          <div className="flex-1 min-h-0 overflow-y-auto p-4 grid grid-cols-1 md:grid-cols-2 2xl:grid-cols-3 gap-3 content-start">
-            {boothGroups.map((grp) => {
-              const isHighlighted = locatedBoothCode === grp.booth_code;
-              return (
-                <div
-                  key={grp.booth_code}
-                  className={`rounded-xl border p-3 space-y-2 transition-all ${
-                    isHighlighted
-                      ? 'border-mapu-navy ring-2 ring-mapu-navy/20 bg-mapu-navy/5'
-                      : 'border-mapu-border bg-white hover:border-mapu-navy/40'
-                  }`}
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="text-xs font-mono font-bold text-mapu-navy">
-                        {grp.booth_code}
+          {rightTab === 'map' ? (
+            <div className="flex-1 min-h-0 overflow-y-auto p-3">
+              <CadreDirectoryMapPanel
+                constituencyId={constituencyId}
+                selectedBoothId={boothId || null}
+                onSelectBooth={(nextBoothId) => {
+                  setBoothId(nextBoothId || '');
+                  setPage(0);
+                  setSelectedCadre(null);
+                }}
+                directoryLoading={loading && !directory}
+              />
+            </div>
+          ) : (
+            <>
+              <div className="px-4 py-2 border-b border-mapu-border bg-white">
+                <span className="text-[11px] font-bold uppercase tracking-wide text-mapu-muted">
+                  Booth-Wise Cadre Coverage ({boothGroups.length} booths)
+                </span>
+              </div>
+              <div className="flex-1 min-h-0 overflow-y-auto p-4 grid grid-cols-1 md:grid-cols-2 2xl:grid-cols-3 gap-3 content-start">
+                {boothGroups.map((grp) => {
+                  const isHighlighted = locatedBoothCode === grp.booth_code;
+                  return (
+                    <div
+                      key={grp.booth_code}
+                      className={`rounded-xl border p-3 space-y-2 transition-all ${
+                        isHighlighted
+                          ? 'border-mapu-navy ring-2 ring-mapu-navy/20 bg-mapu-navy/5'
+                          : 'border-mapu-border bg-white hover:border-mapu-navy/40'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="text-xs font-mono font-bold text-mapu-navy">
+                            {grp.booth_code}
+                          </div>
+                          <div className="text-[11px] text-mapu-muted truncate">
+                            {grp.booth_short}
+                          </div>
+                        </div>
+                        <span className="shrink-0 rounded-full bg-mapu-navy text-white px-2 py-0.5 text-[10px] font-bold">
+                          {grp.members.length}
+                        </span>
                       </div>
-                      <div className="text-[11px] text-mapu-muted truncate">{grp.booth_short}</div>
+                      <div className="flex flex-wrap gap-1">
+                        {grp.members.slice(0, 4).map((m) => (
+                          <button
+                            key={m.id}
+                            type="button"
+                            onClick={() => setSelectedCadre(m)}
+                            className="rounded-md border border-mapu-border bg-mapu-canvas px-2 py-0.5 text-[11px] font-medium text-mapu-navy hover:bg-white truncate max-w-[150px]"
+                          >
+                            {m.full_name}
+                          </button>
+                        ))}
+                        {grp.members.length > 4 && (
+                          <span className="text-[11px] text-mapu-muted px-1 py-0.5">
+                            +{grp.members.length - 4} more
+                          </span>
+                        )}
+                      </div>
                     </div>
-                    <span className="shrink-0 rounded-full bg-mapu-navy text-white px-2 py-0.5 text-[10px] font-bold">
-                      {grp.members.length}
-                    </span>
-                  </div>
-                  <div className="flex flex-wrap gap-1">
-                    {grp.members.slice(0, 4).map((m) => (
-                      <button
-                        key={m.id}
-                        type="button"
-                        onClick={() => setSelectedCadre(m)}
-                        className="rounded-md border border-mapu-border bg-mapu-canvas px-2 py-0.5 text-[11px] font-medium text-mapu-navy hover:bg-white truncate max-w-[150px]"
-                      >
-                        {m.full_name}
-                      </button>
-                    ))}
-                    {grp.members.length > 4 && (
-                      <span className="text-[11px] text-mapu-muted px-1 py-0.5">
-                        +{grp.members.length - 4} more
-                      </span>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
+                  );
+                })}
+              </div>
+            </>
+          )}
 
           {/* Progressive Disclosure Slide-Over Detail Drawer */}
           {selectedCadre && (
@@ -439,7 +510,24 @@ export function CadreDirectoryPage({ portal = 'admin' }: CadreDirectoryPageProps
                   <div>
                     <dt className="text-[10px] font-bold uppercase text-mapu-muted">Phone</dt>
                     <dd className="font-mono font-semibold text-mapu-navy mt-0.5">
-                      {selectedCadre.phone_number || 'Not recorded'}
+                      {selectedCadre.phone_number ? (
+                        selectedCadreWhatsAppUrl ? (
+                          <a
+                            href={selectedCadreWhatsAppUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            title={`Open WhatsApp chat with ${selectedCadre.full_name} (${selectedCadre.phone_number})`}
+                            className="inline-flex items-center gap-1 text-emerald-700 hover:underline"
+                          >
+                            <MessageCircle className="w-3.5 h-3.5" />
+                            {selectedCadre.phone_number}
+                          </a>
+                        ) : (
+                          selectedCadre.phone_number
+                        )
+                      ) : (
+                        'Not recorded'
+                      )}
                     </dd>
                   </div>
                 </dl>
@@ -455,21 +543,23 @@ export function CadreDirectoryPage({ portal = 'admin' }: CadreDirectoryPageProps
                       <Phone className="w-3.5 h-3.5" />
                       Call
                     </a>
-                    <a
-                      href={`https://wa.me/91${selectedCadre.phone_number.replace(/\D/g, '').slice(-10)}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-mapu-border bg-white px-3 py-2 text-xs font-bold text-mapu-navy hover:bg-mapu-canvas"
-                    >
-                      <MessageCircle className="w-3.5 h-3.5" />
-                      WhatsApp
-                    </a>
+                    {selectedCadreWhatsAppUrl && (
+                      <a
+                        href={selectedCadreWhatsAppUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-mapu-border bg-white px-3 py-2 text-xs font-bold text-mapu-navy hover:bg-mapu-canvas"
+                      >
+                        <MessageCircle className="w-3.5 h-3.5" />
+                        WhatsApp
+                      </a>
+                    )}
                   </div>
                 )}
                 {selectedCadre.booth_code && (
                   <button
                     type="button"
-                    onClick={() => setLocatedBoothCode(selectedCadre.booth_code)}
+                    onClick={() => handleLocateBooth(selectedCadre.booth_code)}
                     className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-mapu-navy px-3 py-2 text-xs font-bold text-white"
                   >
                     <MapPin className="w-3.5 h-3.5" />
