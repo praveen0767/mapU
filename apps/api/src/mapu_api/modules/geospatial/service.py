@@ -26,6 +26,7 @@ from mapu_api.modules.geospatial.models import (
     ConstituencyGeospatialMetadata,
 )
 from mapu_api.modules.geospatial.schemas import (
+    BoothCadreGeospatialOut,
     BoothCandidateCoordinateIn,
     BoothCandidateCoordinateOut,
     BoothGeospatialOut,
@@ -36,7 +37,9 @@ from mapu_api.modules.geospatial.schemas import (
     BoothVoterListItemOut,
     BoothVoterListOut,
     BoothVoterSummaryOut,
+    CadreGeospatialMemberOut,
     ConstituencyBoothsGeospatialOut,
+    ConstituencyCadreGeospatialOut,
     ConstituencyElectorAggregateOut,
     ConstituencyGeometryOut,
     ConstituencyLayersOut,
@@ -52,7 +55,12 @@ from mapu_api.modules.intelligence.repositories.aggregate_queries import (
     query_booth_operational_counts,
 )
 from mapu_api.modules.intelligence.services import get_elector_summary_report
-from mapu_api.modules.organisation.models import Booth, Constituency, User
+from mapu_api.modules.organisation.models import (
+    Booth,
+    CadreMember,
+    Constituency,
+    User,
+)
 from mapu_api.modules.surveys.models import Visit
 
 
@@ -746,11 +754,152 @@ def get_geographic_quality(
     )
 
 
+def get_constituency_cadre_geospatial(
+    db: Session,
+    *,
+    constituency: Constituency,
+    scoped_booth_ids: set[UUID],
+) -> ConstituencyCadreGeospatialOut:
+    """Party cadres aggregated by their mapped polling booth for geospatial display.
+
+    Cadre records carry no individual coordinates, so each booth's cadres are placed at
+    that booth's verified polling-station coordinate. Booths without verified coordinates
+    remain represented in the aggregate (unmapped) without fabricated map points.
+    """
+    now = datetime.now(UTC)
+    if not scoped_booth_ids:
+        return ConstituencyCadreGeospatialOut(
+            constituency_id=constituency.id,
+            constituency_code=constituency.code,
+            constituency_name=constituency.name,
+            generated_at=now,
+            total_cadres=0,
+            booths_with_cadres=0,
+            mapped_booths=0,
+            unmapped_booths=0,
+            villages=[],
+            booths=[],
+        )
+
+    booths = list(
+        db.scalars(
+            select(Booth)
+            .where(
+                Booth.constituency_id == constituency.id,
+                Booth.id.in_(scoped_booth_ids),
+            )
+            .order_by(Booth.code)
+        )
+    )
+    booth_ids = [b.id for b in booths]
+    if not booth_ids:
+        cadres: list[CadreMember] = []
+    else:
+        cadres = list(
+            db.scalars(
+                select(CadreMember)
+                .where(
+                    CadreMember.constituency_id == constituency.id,
+                    CadreMember.booth_id.in_(booth_ids),
+                )
+                .order_by(
+                    CadreMember.booth_number.asc(),
+                    CadreMember.serial_number.asc(),
+                    CadreMember.full_name.asc(),
+                )
+            )
+        )
+    meta_rows = (
+        list(
+            db.scalars(
+                select(BoothGeospatialMetadata).where(
+                    BoothGeospatialMetadata.booth_id.in_(booth_ids)
+                )
+            )
+        )
+        if booth_ids
+        else []
+    )
+    meta_by_booth = {m.booth_id: m for m in meta_rows}
+
+    cadres_by_booth: dict[UUID, list[CadreMember]] = {}
+    for cm in cadres:
+        cadres_by_booth.setdefault(cm.booth_id, []).append(cm)
+
+    booth_items: list[BoothCadreGeospatialOut] = []
+    all_villages: set[str] = set()
+    mapped_booths = 0
+    for b in booths:
+        members = cadres_by_booth.get(b.id)
+        if not members:
+            continue
+        meta = meta_by_booth.get(b.id)
+        is_verified = bool(
+            meta is not None
+            and meta.verification_status == "verified"
+            and meta.longitude is not None
+            and meta.latitude is not None
+        )
+        lon = round(meta.longitude, 6) if is_verified and meta.longitude is not None else None
+        lat = round(meta.latitude, 6) if is_verified and meta.latitude is not None else None
+        if lon is not None and lat is not None:
+            mapped_booths += 1
+        villages = sorted({cm.village for cm in members})
+        all_villages.update(villages)
+        booth_items.append(
+            BoothCadreGeospatialOut(
+                booth_id=b.id,
+                booth_code=b.code,
+                booth_number=members[0].booth_number,
+                polling_station_name=b.display_name,
+                booth_short=format_short_booth_address(b.code, b.display_name),
+                longitude=lon,
+                latitude=lat,
+                coordinate_status=(
+                    meta.verification_status  # type: ignore[arg-type]
+                    if meta is not None
+                    else "unavailable"
+                ),
+                within_constituency_boundary=(
+                    meta.within_constituency_boundary if meta is not None else None
+                ),
+                cadre_count=len(members),
+                villages=villages,
+                cadres=[
+                    CadreGeospatialMemberOut(
+                        id=cm.id,
+                        serial_number=cm.serial_number,
+                        full_name=format_voter_name(cm.full_name) or cm.full_name,
+                        village=cm.village,
+                        phone_number=cm.phone_number,
+                        source_reference=cm.source_reference,
+                        updated_at=cm.updated_at,
+                    )
+                    for cm in members
+                ],
+            )
+        )
+
+    return ConstituencyCadreGeospatialOut(
+        constituency_id=constituency.id,
+        constituency_code=constituency.code,
+        constituency_name=constituency.name,
+        generated_at=now,
+        total_cadres=len(cadres),
+        booths_with_cadres=len(booth_items),
+        mapped_booths=mapped_booths,
+        unmapped_booths=len(booth_items) - mapped_booths,
+        villages=sorted(all_villages),
+        booths=booth_items,
+    )
+
+
 def get_constituency_layers(
     db: Session,
     *,
     constituency: Constituency,
     scoped_booth_ids: set[UUID],
+    include_cadre_layer: bool = False,
 ) -> ConstituencyLayersOut:
     now = datetime.now(UTC)
     geom_out = get_constituency_geometry(db, constituency)
@@ -767,6 +916,48 @@ def get_constituency_layers(
         if has_verified_pins
         else f"0 of {booths_out.total_booths} booths have verified coordinates. Use Admin Coordinate Verification to verify polling-station locations."
     )
+
+    cadre_layer: MapLayerConfigOut | None = None
+    if include_cadre_layer:
+        cadre_booth_count = 0
+        if scoped_booth_ids:
+            row = db.execute(
+                select(
+                    func.count(func.distinct(CadreMember.booth_id)),
+                ).where(
+                    CadreMember.constituency_id == constituency.id,
+                    CadreMember.booth_id.in_(scoped_booth_ids),
+                )
+            ).one()
+            cadre_booth_count = int(row[0] or 0)
+        cadre_unavailable_reason = (
+            no_pins_reason
+            if not has_verified_pins
+            else (
+                "No party cadre members are mapped to polling booths in this constituency."
+                if cadre_booth_count == 0
+                else None
+            )
+        )
+        cadre_layer = MapLayerConfigOut(
+            layer_id="cadre_locations",
+            code="G",
+            title="Party Cadre Locations",
+            description=(
+                "Party cadre members grouped by their mapped polling booth and plotted at the "
+                "booth's verified coordinate. Count badges open the booth cadre roster."
+            ),
+            geographic_level="booth",
+            default_visible=True,
+            available=has_verified_pins and cadre_booth_count > 0,
+            feature_count=cadre_booth_count,
+            attributes=["booth_code", "cadre_count", "villages", "cadre_members"],
+            unavailable_reason=cadre_unavailable_reason,
+            legend=[
+                MapLayerLegendItemOut(label="Cadre Count Badge (1+)", color="#7C3AED"),
+                MapLayerLegendItemOut(label="Cadre Density (5+ / 15+)", color="#4C1D95"),
+            ],
+        )
 
     layers = [
         MapLayerConfigOut(
@@ -908,6 +1099,8 @@ def get_constituency_layers(
             ],
         ),
     ]
+    if cadre_layer is not None:
+        layers.append(cadre_layer)
 
     return ConstituencyLayersOut(
         constituency_id=constituency.id,
