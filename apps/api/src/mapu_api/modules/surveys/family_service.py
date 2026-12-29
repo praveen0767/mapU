@@ -34,6 +34,8 @@ from mapu_api.modules.questionnaires.models import Question, QuestionOption, Sur
 from mapu_api.modules.reports.daily_export import safe_excel_cell
 from mapu_api.modules.surveys.family_schemas import (
     BoothPreferenceSummaryRowOut,
+    ColourGrade,
+    DataQualitySummaryOut,
     ElectorSearchItemOut,
     FamilyAnswerOut,
     FamilyFeedbackIn,
@@ -43,11 +45,13 @@ from mapu_api.modules.surveys.family_schemas import (
     FamilySurveyReportOut,
     FamilySurveyReportRowOut,
     FamilySurveySummaryOut,
+    HouseholdAuditRowOut,
     HouseholdMatchType,
     HouseholdSuggestionOut,
     SharedBoothIssuesIn,
 )
 from mapu_api.modules.surveys.models import (
+    ElectorRelationshipVerification,
     Response,
     ResponseSelectedOption,
     Visit,
@@ -211,6 +215,7 @@ def get_elector_for_family(
         serial_number=be.serial_number,
         full_name=format_voter_name(be.full_name) or be.full_name,
         relative_name=format_voter_name(be.relative_name) if be.relative_name else None,
+        relative_type=be.relative_type,
         house_no=be.house_no,
         short_address=format_short_elector_address(
             house_no=be.house_no,
@@ -1034,6 +1039,30 @@ def _format_colour_label(grade: str | None) -> str:
     return mapping.get((grade or "not_recorded").lower(), "Not Recorded")
 
 
+def _exact_house_key(value: str | None) -> str:
+    """Preserve exact house-number text (including leading zeros like 03 vs 3) while trimming whitespace."""
+    if not value:
+        return ""
+    return " ".join(str(value).strip().split()).casefold()
+
+
+def _extract_issue_text(
+    *,
+    personal_issue: str | None,
+    personal_issue_category: str | None,
+    q_issues: list[str],
+) -> str | None:
+    parts: list[str] = []
+    if personal_issue_category and personal_issue_category.strip():
+        parts.append(personal_issue_category.strip())
+    if personal_issue and personal_issue.strip():
+        parts.append(personal_issue.strip())
+    for qi in q_issues:
+        if qi and qi.strip() and qi.strip() not in parts:
+            parts.append(qi.strip())
+    return "; ".join(parts) if parts else None
+
+
 def query_family_survey_report(
     db: Session,
     *,
@@ -1080,7 +1109,7 @@ def query_family_survey_report(
         )
         .order_by(
             member_booth.code.asc(),
-            func.coalesce(Visit.submitted_at, Visit.last_saved_at).asc(),
+            func.coalesce(Visit.submitted_at, Visit.last_saved_at).desc(),
             VisitElector.is_primary.desc(),
             BoothElector.serial_number.asc(),
         )
@@ -1110,9 +1139,20 @@ def query_family_survey_report(
     if not raw_rows:
         return FamilySurveyReportOut(total_rows=0, total_families=0, rows=[])
 
-    # Identify primary voter per visit and load questionnaire responses
     visit_ids = {v.id for _, v, _, _, _, _, _, _ in raw_rows}
-    primary_map: dict[UUID, str] = {}
+    consent_excluded_count = int(
+        db.scalar(
+            select(func.count())
+            .select_from(VisitElector)
+            .where(
+                VisitElector.visit_id.in_(visit_ids),
+                VisitElector.consent_granted.is_(False),
+            )
+        )
+        or 0
+    )
+
+    primary_map: dict[UUID, tuple[UUID, str, int]] = {}
     for ve, be in db.execute(
         select(VisitElector, BoothElector)
         .join(BoothElector, BoothElector.id == VisitElector.elector_id)
@@ -1122,10 +1162,15 @@ def query_family_survey_report(
             VisitElector.consent_granted.is_(True),
         )
     ).all():
-        primary_map[ve.visit_id] = format_voter_name(be.full_name) or be.full_name
+        primary_map[ve.visit_id] = (
+            be.id,
+            format_voter_name(be.full_name) or be.full_name,
+            be.serial_number,
+        )
 
-    # Load saved Response rows for these visits (individual & household)
     answers_by_key: dict[tuple[UUID, UUID | None], list[str]] = {}
+    first_priority_by_key: dict[tuple[UUID, UUID | None], str] = {}
+    issue_q_by_key: dict[tuple[UUID, UUID | None], list[str]] = {}
     pref_counts: dict[tuple[str, str], int] = {}
     visit_primary_booth_code = {
         visit.id: p_booth.code for _, visit, _, p_booth, _, _, _, _ in raw_rows
@@ -1134,6 +1179,7 @@ def query_family_survey_report(
         (visit.id, be.id): m_booth.code for _, visit, _, _, m_booth, be, _, _ in raw_rows
     }
     consented_elector_ids = {(visit.id, be.id) for _, visit, _, _, _, be, _, _ in raw_rows}
+
     resp_rows = db.execute(
         select(Response, Question)
         .join(Question, Question.id == Response.question_id)
@@ -1161,13 +1207,18 @@ def query_family_survey_report(
                 val_parts.append("Yes" if r.yes_no_value else "No")
             if r.numeric_value is not None:
                 val_parts.append(str(r.numeric_value))
-            if r.text_value:
-                val_parts.append(r.text_value)
+            if r.text_value and r.text_value.strip():
+                val_parts.append(r.text_value.strip())
             if val_parts:
+                joined_val = " / ".join(val_parts)
                 answers_by_key.setdefault((r.visit_id, r.elector_id), []).append(
-                    f"{q.prompt_text}: {' / '.join(val_parts)}"
+                    f"{q.prompt_text}: {joined_val}"
                 )
-            # Aggregate voting-preference single-choice answers by booth (suppressed if < 5)
+                if q.question_key == "first_priority_issue":
+                    first_priority_by_key[(r.visit_id, r.elector_id)] = joined_val
+                elif q.question_key == "major_community_issues":
+                    issue_q_by_key.setdefault((r.visit_id, r.elector_id), []).append(joined_val)
+
             is_pref_question = q.question_key in (
                 "first_priority",
                 "first_priority_party",
@@ -1192,52 +1243,328 @@ def query_family_survey_report(
                         if lbl:
                             pref_counts[(b_code, lbl)] = pref_counts.get((b_code, lbl), 0) + 1
 
-    seen_visit_elector: set[tuple[UUID, UUID]] = set()
-    report_rows: list[FamilySurveyReportRowOut] = []
+    direct_by_elector: dict[
+        UUID, tuple[datetime, FamilySurveyReportRowOut, HouseholdAuditRowOut]
+    ] = {}
+    visit_household_response: dict[UUID, tuple[ColourGrade, str | None, str | None]] = {}
+    for ve, visit, _assignment, _p_booth, _m_booth, be, _user, _consent in raw_rows:
+        fp = first_priority_by_key.get((visit.id, be.id)) or first_priority_by_key.get(
+            (visit.id, None)
+        )
+        iss = _extract_issue_text(
+            personal_issue=ve.personal_issue,
+            personal_issue_category=ve.personal_issue_category,
+            q_issues=issue_q_by_key.get((visit.id, be.id), [])
+            + issue_q_by_key.get((visit.id, None), []),
+        )
+        if visit.id not in visit_household_response or ve.is_primary:
+            visit_household_response[visit.id] = (
+                ve.colour_grade,  # type: ignore[arg-type]
+                fp,
+                iss,
+            )
+
+    refs_per_booth_house: dict[tuple[UUID, str], set[UUID]] = {}
+    for _ve, visit, _assignment, _p_booth, m_booth, be, _user, _consent in raw_rows:
+        nh = _exact_house_key(be.house_no)
+        if nh:
+            refs_per_booth_house.setdefault((m_booth.id, nh), set()).add(
+                visit.household_reference_id
+            )
+
     for ve, visit, _assignment, p_booth, m_booth, be, user, consent in raw_rows:
-        if (visit.id, be.id) in seen_visit_elector:
+        if consent is not None and consent.outcome == "declined":
+            consent_excluded_count += 1
             continue
-        seen_visit_elector.add((visit.id, be.id))
-        ts = (visit.submitted_at or visit.last_saved_at).astimezone(_IST)
+        ts_dt = visit.submitted_at or visit.last_saved_at
+        ts = ts_dt.astimezone(_IST)
         q_parts = list(answers_by_key.get((visit.id, be.id), []))
         if ve.is_primary:
             q_parts.extend(answers_by_key.get((visit.id, None), []))
         shared_issues_text = _format_shared_issues_text(visit.shared_booth_issues_json) or None
         feedback_text = _format_feedback_text(visit.family_feedback_json) or None
-        report_rows.append(
-            FamilySurveyReportRowOut(
-                visit_id=visit.id,
-                booth_id=p_booth.id,
-                booth_code=p_booth.code,
-                booth_short=format_short_booth_address(
-                    booth_code=p_booth.code, booth_name=p_booth.display_name
-                ),
-                member_booth_id=m_booth.id,
-                member_booth_code=m_booth.code,
-                surveyor_id=user.id,
-                surveyor_name=user.display_name,
-                survey_date_ist=ts.date(),
-                submission_status=visit.status,  # type: ignore[arg-type]
-                primary_voter_name=primary_map.get(
-                    visit.id, format_voter_name(be.full_name) or be.full_name
-                ),
-                voter_name=format_voter_name(be.full_name) or be.full_name,
-                relative_name=format_voter_name(be.relative_name) if be.relative_name else None,
-                relative_type=be.relative_type,
-                serial_number=be.serial_number,
-                family_connection=ve.family_connection,
-                colour_grade=ve.colour_grade,  # type: ignore[arg-type]
-                follow_up_priority=ve.follow_up_priority,
-                personal_issue_category=ve.personal_issue_category,
+
+        hh_colour, hh_fp, hh_iss = visit_household_response.get(
+            visit.id, ("not_recorded", None, None)
+        )
+        row_colour: ColourGrade = (
+            ve.colour_grade  # type: ignore[assignment]
+            if ve.colour_grade != "not_recorded"
+            else hh_colour
+        )
+        row_fp = (
+            first_priority_by_key.get((visit.id, be.id))
+            or first_priority_by_key.get((visit.id, None))
+            or hh_fp
+        )
+        row_iss = (
+            _extract_issue_text(
                 personal_issue=ve.personal_issue,
-                response_status=ve.response_status,
-                remarks=ve.remarks,
-                questionnaire_answers=" | ".join(q_parts) if q_parts else None,
-                shared_booth_issues=shared_issues_text,
-                family_feedback=feedback_text,
-                consent_status=consent.outcome if consent else "granted",
+                personal_issue_category=ve.personal_issue_category,
+                q_issues=issue_q_by_key.get((visit.id, be.id), [])
+                + issue_q_by_key.get((visit.id, None), []),
+            )
+            or hh_iss
+        )
+        p_id, p_name, p_serial = primary_map.get(
+            visit.id,
+            (be.id, format_voter_name(be.full_name) or be.full_name, be.serial_number),
+        )
+        v_name = format_voter_name(be.full_name) or be.full_name
+
+        existing_direct = direct_by_elector.get(be.id)
+        if existing_direct is not None and existing_direct[0] >= ts_dt:
+            continue
+
+        row_obj = FamilySurveyReportRowOut(
+            visit_id=visit.id,
+            booth_id=p_booth.id,
+            booth_code=p_booth.code,
+            booth_short=format_short_booth_address(
+                booth_code=p_booth.code, booth_name=p_booth.display_name
+            ),
+            member_booth_id=m_booth.id,
+            member_booth_code=m_booth.code,
+            surveyor_id=user.id,
+            surveyor_name=user.display_name,
+            survey_date_ist=ts.date(),
+            submission_status=visit.status,  # type: ignore[arg-type]
+            primary_voter_name=p_name,
+            voter_name=v_name,
+            house_no=be.house_no,
+            relative_name=format_voter_name(be.relative_name) if be.relative_name else None,
+            relative_type=be.relative_type,
+            serial_number=be.serial_number,
+            family_connection=ve.family_connection,
+            colour_grade=row_colour,
+            first_priority=row_fp,
+            issue_reported=row_iss,
+            follow_up_priority=ve.follow_up_priority,
+            personal_issue_category=ve.personal_issue_category,
+            personal_issue=ve.personal_issue,
+            response_status=ve.response_status,
+            remarks=ve.remarks,
+            questionnaire_answers=" | ".join(q_parts) if q_parts else None,
+            shared_booth_issues=shared_issues_text,
+            family_feedback=feedback_text,
+            consent_status=consent.outcome if consent else "granted",
+            is_propagated=False,
+            response_source="Original Interview",
+            source_visit_id=visit.id,
+            interviewed_voter_id=p_id,
+            interviewed_voter_name=p_name,
+            interviewed_voter_serial=p_serial,
+            household_reference_id=visit.household_reference_id,
+            mapping_verification_status="interviewed",
+        )
+        audit_obj = HouseholdAuditRowOut(
+            booth_code=m_booth.code,
+            house_no=be.house_no,
+            household_reference_id=visit.household_reference_id,
+            voter_name=v_name,
+            serial_number=be.serial_number,
+            relationship=ve.family_connection or ("Primary" if ve.is_primary else "Member"),
+            interviewed_member=f"{p_name} (#{p_serial})",
+            source_visit_id=visit.id,
+            response_source="Original Interview",
+            propagation_status="Original",
+            mapping_verification_status="interviewed",
+            exported_member_id=be.id,
+            interviewed_voter_id=p_id,
+            interviewed_voter_serial=p_serial,
+        )
+        direct_by_elector[be.id] = (ts_dt, row_obj, audit_obj)
+
+    interviewed_ids = set(direct_by_elector.keys())
+    propagated_rows: dict[UUID, tuple[FamilySurveyReportRowOut, HouseholdAuditRowOut]] = {}
+    ambiguous_houses: set[tuple[UUID, str]] = {
+        k for k, refs in refs_per_booth_house.items() if len(refs) > 1
+    }
+
+    if interviewed_ids:
+        verifs = list(
+            db.scalars(
+                select(ElectorRelationshipVerification).where(
+                    ElectorRelationshipVerification.verification_status.in_(
+                        ("confirmed", "corrected")
+                    ),
+                    or_(
+                        ElectorRelationshipVerification.person_a_elector_id.in_(interviewed_ids),
+                        ElectorRelationshipVerification.person_b_elector_id.in_(interviewed_ids),
+                    ),
+                )
             )
         )
+        valid_verifs = [
+            v
+            for v in verifs
+            if (v.confirmed_relationship or v.proposed_relationship)
+            not in ("unrelated_household_member", "not_sure")
+        ]
+        adj: dict[UUID, list[tuple[UUID, ElectorRelationshipVerification]]] = {}
+        all_verif_elector_ids: set[UUID] = set()
+        for v in valid_verifs:
+            adj.setdefault(v.person_a_elector_id, []).append((v.person_b_elector_id, v))
+            adj.setdefault(v.person_b_elector_id, []).append((v.person_a_elector_id, v))
+            all_verif_elector_ids.add(v.person_a_elector_id)
+            all_verif_elector_ids.add(v.person_b_elector_id)
+
+        candidate_ids = all_verif_elector_ids - interviewed_ids
+        if candidate_ids:
+            cand_electors = {
+                be.id: (be, booth)
+                for be, booth in db.execute(
+                    select(BoothElector, Booth)
+                    .join(Booth, Booth.id == BoothElector.booth_id)
+                    .where(
+                        BoothElector.id.in_(candidate_ids),
+                        BoothElector.booth_id.in_(authorized_booth_ids),
+                    )
+                ).all()
+            }
+            declined_cand_ids = set(
+                db.scalars(
+                    select(VisitElector.elector_id).where(
+                        VisitElector.elector_id.in_(candidate_ids),
+                        VisitElector.consent_granted.is_(False),
+                    )
+                )
+            )
+            declined_assign_ids = set(
+                db.scalars(
+                    select(Assignment.elector_id)
+                    .join(ConsentDisposition, ConsentDisposition.assignment_id == Assignment.id)
+                    .where(
+                        Assignment.elector_id.in_(candidate_ids),
+                        ConsentDisposition.outcome == "declined",
+                    )
+                )
+            )
+            excluded_cands = declined_cand_ids | declined_assign_ids
+            consent_excluded_count += len(excluded_cands)
+
+            ordered_sources = sorted(
+                direct_by_elector.items(),
+                key=lambda item: item[1][0],
+                reverse=True,
+            )
+            for src_id, (_src_ts, src_row, _src_audit) in ordered_sources:
+                src_norm_house = _exact_house_key(src_row.house_no)
+                visited_comp: set[UUID] = {src_id}
+                queue: list[tuple[UUID, str | None, str | None]] = [(src_id, None, None)]
+                while queue:
+                    curr, _rel, _vstat = queue.pop(0)
+                    for nbr, v_rec in adj.get(curr, []):
+                        if nbr in visited_comp:
+                            continue
+                        visited_comp.add(nbr)
+                        rel_label = v_rec.confirmed_relationship or v_rec.proposed_relationship
+                        queue.append((nbr, rel_label, v_rec.verification_status))
+
+                        if (
+                            nbr in interviewed_ids
+                            or nbr in propagated_rows
+                            or nbr in excluded_cands
+                        ):
+                            continue
+                        be_tuple = cand_electors.get(nbr)
+                        if be_tuple is None:
+                            continue
+                        cand_be, cand_booth = be_tuple
+                        cand_norm_house = _exact_house_key(cand_be.house_no)
+
+                        if cand_booth.id != src_row.member_booth_id:
+                            continue
+                        if src_norm_house and cand_norm_house != src_norm_house:
+                            continue
+                        if (cand_booth.id, cand_norm_house) in ambiguous_houses:
+                            continue
+
+                        v_name = format_voter_name(cand_be.full_name) or cand_be.full_name
+                        prop_row = FamilySurveyReportRowOut(
+                            visit_id=src_row.visit_id,
+                            booth_id=src_row.booth_id,
+                            booth_code=src_row.booth_code,
+                            booth_short=src_row.booth_short,
+                            member_booth_id=cand_booth.id,
+                            member_booth_code=cand_booth.code,
+                            surveyor_id=src_row.surveyor_id,
+                            surveyor_name=src_row.surveyor_name,
+                            survey_date_ist=src_row.survey_date_ist,
+                            submission_status=src_row.submission_status,
+                            primary_voter_name=src_row.primary_voter_name,
+                            voter_name=v_name,
+                            house_no=cand_be.house_no,
+                            relative_name=(
+                                format_voter_name(cand_be.relative_name)
+                                if cand_be.relative_name
+                                else None
+                            ),
+                            relative_type=cand_be.relative_type,
+                            serial_number=cand_be.serial_number,
+                            family_connection=rel_label,
+                            colour_grade=src_row.colour_grade,
+                            first_priority=src_row.first_priority,
+                            issue_reported=src_row.issue_reported,
+                            follow_up_priority=src_row.follow_up_priority,
+                            personal_issue_category=src_row.personal_issue_category,
+                            personal_issue=src_row.personal_issue,
+                            response_status=src_row.response_status,
+                            remarks=src_row.remarks,
+                            questionnaire_answers=src_row.questionnaire_answers,
+                            shared_booth_issues=src_row.shared_booth_issues,
+                            family_feedback=src_row.family_feedback,
+                            consent_status="household_propagated",
+                            is_propagated=True,
+                            response_source="Propagated Household Response",
+                            source_visit_id=src_row.source_visit_id,
+                            interviewed_voter_id=src_id,
+                            interviewed_voter_name=src_row.voter_name,
+                            interviewed_voter_serial=src_row.serial_number,
+                            household_reference_id=src_row.household_reference_id,
+                            mapping_verification_status=v_rec.verification_status,
+                        )
+                        prop_audit = HouseholdAuditRowOut(
+                            booth_code=cand_booth.code,
+                            house_no=cand_be.house_no,
+                            household_reference_id=src_row.household_reference_id,
+                            voter_name=v_name,
+                            serial_number=cand_be.serial_number,
+                            relationship=rel_label,
+                            interviewed_member=f"{src_row.voter_name} (#{src_row.serial_number})",
+                            source_visit_id=src_row.source_visit_id,
+                            response_source="Propagated Household Response",
+                            propagation_status="Propagated",
+                            mapping_verification_status=v_rec.verification_status,
+                            exported_member_id=cand_be.id,
+                            interviewed_voter_id=src_id,
+                            interviewed_voter_serial=src_row.serial_number,
+                        )
+                        propagated_rows[cand_be.id] = (prop_row, prop_audit)
+
+    all_rows: list[FamilySurveyReportRowOut] = [
+        *[item[1] for item in direct_by_elector.values()],
+        *[item[0] for item in propagated_rows.values()],
+    ]
+    all_audit: list[HouseholdAuditRowOut] = [
+        *[item[2] for item in direct_by_elector.values()],
+        *[item[1] for item in propagated_rows.values()],
+    ]
+
+    all_rows.sort(
+        key=lambda r: (
+            r.member_booth_code,
+            _exact_house_key(r.house_no) or "~",
+            r.serial_number,
+        )
+    )
+    all_audit.sort(
+        key=lambda a: (
+            a.booth_code,
+            _exact_house_key(a.house_no) or "~",
+            a.serial_number,
+        )
+    )
 
     preference_summary = [
         BoothPreferenceSummaryRowOut(
@@ -1249,34 +1576,51 @@ def query_family_survey_report(
         if cnt >= 5
     ]
 
+    unique_households = {
+        r.household_reference_id for r in all_rows if r.household_reference_id is not None
+    }
+    data_quality = DataQualitySummaryOut(
+        total_submitted_interviews=len(visit_ids),
+        total_unique_households_interviewed=len(unique_households),
+        total_voter_rows_exported=len(all_rows),
+        total_household_propagated_rows=len(propagated_rows),
+        missing_colour_responses=sum(1 for r in all_rows if r.colour_grade == "not_recorded"),
+        missing_first_priority_responses=sum(1 for r in all_rows if not r.first_priority),
+        missing_issue_responses=sum(1 for r in all_rows if not r.issue_reported),
+        unmapped_voters=sum(1 for r in all_rows if not _exact_house_key(r.house_no)),
+        ambiguous_household_mappings=len(ambiguous_houses),
+        consent_excluded_records=consent_excluded_count,
+    )
+
     return FamilySurveyReportOut(
-        total_rows=len(report_rows),
+        total_rows=len(all_rows),
         total_families=len(visit_ids),
-        rows=report_rows,
+        rows=all_rows,
+        audit_rows=all_audit,
+        data_quality=data_quality,
         preference_summary=preference_summary,
     )
 
 
 def build_family_surveys_excel(report: FamilySurveyReportOut) -> bytes:
     wb = Workbook()
+    header_fill = PatternFill(start_color="0F2744", end_color="0F2744", fill_type="solid")
+    header_font = Font(color="FFFFFF", bold=True, size=11)
+
     ws = wb.active
-    ws.title = "Family Survey Register"
+    ws.title = "Daily Family Survey"
     ws.freeze_panes = "A2"
 
     headers = [
-        "Booth",
-        "SerialNumber",
-        "Name",
-        "Relative Name",
-        "Relative Type",
-        "Color",
-        "PersonalIssue",
-        "CommonIssue",
-        "Feedback",
+        "Booth Number",
+        "Serial Number",
+        "House Number",
+        "Voter Name",
+        "Colour",
+        "First Priority",
+        "Issue Reported",
     ]
     ws.append(headers)
-    header_fill = PatternFill(start_color="0F2744", end_color="0F2744", fill_type="solid")
-    header_font = Font(color="FFFFFF", bold=True, size=11)
     for col_idx in range(1, len(headers) + 1):
         cell = ws.cell(row=1, column=col_idx)
         cell.fill = header_fill
@@ -1288,27 +1632,24 @@ def build_family_surveys_excel(report: FamilySurveyReportOut) -> bytes:
             [
                 safe_excel_cell(row.member_booth_code),
                 int(row.serial_number),
+                safe_excel_cell(row.house_no or "Not Recorded"),
                 safe_excel_cell(row.voter_name),
-                safe_excel_cell(row.relative_name or ""),
-                safe_excel_cell(row.relative_type or ""),
                 safe_excel_cell(_format_colour_label(row.colour_grade)),
-                safe_excel_cell(row.personal_issue or ""),
-                safe_excel_cell(row.shared_booth_issues or ""),
-                safe_excel_cell(row.family_feedback or ""),
+                safe_excel_cell(row.first_priority or "Not Recorded"),
+                safe_excel_cell(row.issue_reported or "Not Recorded"),
             ]
         )
 
-    wrap_cols = {7, 8, 9}
     for r_idx in range(2, len(report.rows) + 2):
-        for c_idx in wrap_cols:
+        for c_idx in (6, 7):
             ws.cell(row=r_idx, column=c_idx).alignment = Alignment(
                 horizontal="left", vertical="top", wrap_text=True
             )
 
     last_row = max(len(report.rows) + 1, 2)
-    ws.auto_filter.ref = f"A1:I{last_row}"
+    ws.auto_filter.ref = f"A1:G{last_row}"
     if report.rows:
-        tbl = Table(displayName="FamilySurveyRegister", ref=f"A1:I{len(report.rows) + 1}")
+        tbl = Table(displayName="DailyFamilySurvey", ref=f"A1:G{len(report.rows) + 1}")
         tbl.tableStyleInfo = TableStyleInfo(
             name="TableStyleMedium2",
             showFirstColumn=False,
@@ -1318,9 +1659,76 @@ def build_family_surveys_excel(report: FamilySurveyReportOut) -> bytes:
         )
         ws.add_table(tbl)
 
-    col_widths = {1: 14, 2: 14, 3: 26, 4: 24, 5: 15, 6: 14, 7: 34, 8: 34, 9: 34}
-    for col_idx, width in col_widths.items():
+    for col_idx, width in {1: 16, 2: 14, 3: 16, 4: 26, 5: 14, 6: 28, 7: 36}.items():
         ws.column_dimensions[get_column_letter(col_idx)].width = width
+
+    ws_audit = wb.create_sheet(title="Household Mapping Audit")
+    ws_audit.freeze_panes = "A2"
+    audit_headers = [
+        "Booth",
+        "House Number",
+        "Household Reference ID",
+        "Voter Name",
+        "Serial Number",
+        "Relationship",
+        "Interviewed Member",
+        "Source Visit ID",
+        "Response Source",
+        "Propagated / Original",
+        "Mapping Verification Status",
+    ]
+    ws_audit.append(audit_headers)
+    for col_idx in range(1, len(audit_headers) + 1):
+        cell = ws_audit.cell(row=1, column=col_idx)
+        cell.fill = header_fill
+        cell.font = header_font
+        cell.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
+
+    for a in report.audit_rows:
+        ws_audit.append(
+            [
+                safe_excel_cell(a.booth_code),
+                safe_excel_cell(a.house_no or "Not Recorded"),
+                safe_excel_cell(str(a.household_reference_id or "")),
+                safe_excel_cell(a.voter_name),
+                int(a.serial_number),
+                safe_excel_cell(a.relationship or ""),
+                safe_excel_cell(a.interviewed_member),
+                safe_excel_cell(str(a.source_visit_id or "")),
+                safe_excel_cell(a.response_source),
+                safe_excel_cell(a.propagation_status),
+                safe_excel_cell(a.mapping_verification_status),
+            ]
+        )
+
+    ws_audit.auto_filter.ref = f"A1:K{max(len(report.audit_rows) + 1, 2)}"
+    for col_idx in range(1, len(audit_headers) + 1):
+        ws_audit.column_dimensions[get_column_letter(col_idx)].width = 22
+
+    ws_dq = wb.create_sheet(title="Data Quality")
+    ws_dq.freeze_panes = "A2"
+    ws_dq.append(["Metric", "Value"])
+    for col_idx in (1, 2):
+        cell = ws_dq.cell(row=1, column=col_idx)
+        cell.fill = header_fill
+        cell.font = header_font
+    dq = report.data_quality
+    dq_rows = [
+        ("Total submitted interviews", dq.total_submitted_interviews),
+        ("Total unique households interviewed", dq.total_unique_households_interviewed),
+        ("Total voter rows exported", dq.total_voter_rows_exported),
+        ("Total household-propagated rows", dq.total_household_propagated_rows),
+        ("Missing colour responses", dq.missing_colour_responses),
+        ("Missing first-priority responses", dq.missing_first_priority_responses),
+        ("Missing issue responses", dq.missing_issue_responses),
+        ("Unmapped voters", dq.unmapped_voters),
+        ("Ambiguous household mappings", dq.ambiguous_household_mappings),
+        ("Consent-excluded records", dq.consent_excluded_records),
+    ]
+    for metric, val in dq_rows:
+        ws_dq.append([safe_excel_cell(metric), int(val)])
+    ws_dq.column_dimensions["A"].width = 38
+    ws_dq.column_dimensions["B"].width = 18
 
     if report.preference_summary:
         ws_pref = wb.create_sheet(title="Booth Preference Summary")

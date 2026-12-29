@@ -35,6 +35,7 @@ class ElectorSearchItemOut(BaseModel):
     serial_number: int
     full_name: str
     relative_name: str | None = None
+    relative_type: str | None = None
     house_no: str | None = None
     short_address: str = "N/A"
     epic_no: str | None = None
@@ -179,11 +180,14 @@ class FamilySurveyReportRowOut(BaseModel):
     submission_status: Literal["draft", "submitted"]
     primary_voter_name: str
     voter_name: str
+    house_no: str | None = None
     relative_name: str | None = None
     relative_type: str | None = None
     serial_number: int
     family_connection: str | None = None
     colour_grade: ColourGrade
+    first_priority: str | None = None
+    issue_reported: str | None = None
     follow_up_priority: str | None = None
     personal_issue_category: str | None = None
     personal_issue: str | None = None
@@ -193,6 +197,44 @@ class FamilySurveyReportRowOut(BaseModel):
     shared_booth_issues: str | None = None
     family_feedback: str | None = None
     consent_status: str
+    is_propagated: bool = False
+    response_source: str = "Original Interview"
+    source_visit_id: UUID | None = None
+    interviewed_voter_id: UUID | None = None
+    interviewed_voter_name: str | None = None
+    interviewed_voter_serial: int | None = None
+    household_reference_id: UUID | None = None
+    mapping_verification_status: str = "interviewed"
+
+
+class HouseholdAuditRowOut(BaseModel):
+    booth_code: str
+    house_no: str | None = None
+    household_reference_id: UUID | None = None
+    voter_name: str
+    serial_number: int
+    relationship: str | None = None
+    interviewed_member: str
+    source_visit_id: UUID | None = None
+    response_source: str
+    propagation_status: str
+    mapping_verification_status: str
+    exported_member_id: UUID
+    interviewed_voter_id: UUID | None = None
+    interviewed_voter_serial: int | None = None
+
+
+class DataQualitySummaryOut(BaseModel):
+    total_submitted_interviews: int = 0
+    total_unique_households_interviewed: int = 0
+    total_voter_rows_exported: int = 0
+    total_household_propagated_rows: int = 0
+    missing_colour_responses: int = 0
+    missing_first_priority_responses: int = 0
+    missing_issue_responses: int = 0
+    unmapped_voters: int = 0
+    ambiguous_household_mappings: int = 0
+    consent_excluded_records: int = 0
 
 
 class BoothPreferenceSummaryRowOut(BaseModel):
@@ -205,6 +247,8 @@ class FamilySurveyReportOut(BaseModel):
     total_rows: int
     total_families: int
     rows: list[FamilySurveyReportRowOut]
+    audit_rows: list[HouseholdAuditRowOut] = Field(default_factory=list)
+    data_quality: DataQualitySummaryOut = Field(default_factory=DataQualitySummaryOut)
     preference_summary: list[BoothPreferenceSummaryRowOut] = Field(default_factory=list)
 
 

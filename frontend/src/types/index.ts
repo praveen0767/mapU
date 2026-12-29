@@ -1516,6 +1516,7 @@ export interface ElectorSearchItem {
   serial_number: number;
   full_name: string;
   relative_name: string | null;
+  relative_type?: string | null;
   house_no: string | null;
   short_address: string;
   epic_no: string | null;
@@ -1581,6 +1582,11 @@ export interface FamilySurveyDetail {
   respondent_name?: string | null;
   respondent_name_consent_at?: string | null;
   members: FamilyMemberOut[];
+  answers?: Array<{
+    question_id: string;
+    elector_id?: string | null;
+    text_value?: string | null;
+  }>;
   shared_booth_issues: SharedBoothIssues;
   family_feedback: FamilyFeedback;
 }

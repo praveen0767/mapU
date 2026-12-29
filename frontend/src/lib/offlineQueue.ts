@@ -25,6 +25,7 @@ export interface PendingFamilySubmission {
   versionLock: number;
   idempotencyKey: string;
   members: FamilyMemberInput[];
+  answers?: Array<{ question_id: string; elector_id?: string | null; text_value?: string | null }>;
   sharedBoothIssues: SharedBoothIssues;
   familyFeedback: FamilyFeedback;
   submit: boolean;

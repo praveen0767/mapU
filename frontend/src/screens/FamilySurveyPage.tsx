@@ -176,6 +176,8 @@ export function FamilySurveyPage() {
   // Active family interview state
   const [visit, setVisit] = useState<FamilySurveyDetail | null>(null);
   const [members, setMembers] = useState<MemberCardState[]>([]);
+  const [firstPriority, setFirstPriority] = useState('');
+  const [firstPriorityQuestionId, setFirstPriorityQuestionId] = useState<string | null>(null);
   const [sharedIssues, setSharedIssues] = useState<SharedBoothIssues>({
     categories: [],
     notes: '',
@@ -240,6 +242,12 @@ export function FamilySurveyPage() {
     });
     setRespondentName(detail.respondent_name ?? '');
     setRespondentNameConsent(Boolean(detail.respondent_name_consent_at));
+    if (Array.isArray(detail.answers) && detail.answers.length > 0) {
+      const fpAns = firstPriorityQuestionId
+        ? detail.answers.find((a) => a.question_id === firstPriorityQuestionId)
+        : detail.answers[0];
+      setFirstPriority(fpAns?.text_value ?? '');
+    }
 
     try {
       const evidenceList = await apiRequest<VisitEvidencePhoto[]>(
@@ -257,7 +265,7 @@ export function FamilySurveyPage() {
     } else if (detail.status === 'submitted') {
       setSyncBadge('synced');
     }
-  }, []);
+  }, [firstPriorityQuestionId]);
 
   const loadRecentDrafts = useCallback(async () => {
     setLoadingDrafts(true);
@@ -271,7 +279,7 @@ export function FamilySurveyPage() {
     } finally {
       setLoadingDrafts(false);
     }
-  }, []);
+  }, [firstPriorityQuestionId]);
 
   const loadVisitById = useCallback(
     async (visitId: string) => {
@@ -325,6 +333,17 @@ export function FamilySurveyPage() {
   useEffect(() => {
     if (authLoading || !user) return;
     void loadPhaseAndScope();
+    void (async () => {
+      try {
+        const activeQ = await apiRequest<{
+          questions?: Array<{ id?: string; question_key: string }>;
+        }>('/questionnaires/active');
+        const fpQ = activeQ.questions?.find((q) => q.question_key === 'first_priority_issue');
+        if (fpQ?.id) setFirstPriorityQuestionId(fpQ.id);
+      } catch {
+        // non-fatal
+      }
+    })();
     if (initialVisitId) {
       void loadVisitById(initialVisitId);
     } else {
@@ -684,12 +703,24 @@ export function FamilySurveyPage() {
       contact_phone: feedback.contact_phone?.trim() || null,
     };
 
+    const cleanedAnswers =
+      firstPriorityQuestionId && firstPriority.trim()
+        ? [
+            {
+              question_id: firstPriorityQuestionId,
+              elector_id: null,
+              text_value: firstPriority.trim(),
+            },
+          ]
+        : [];
+
     // Save locally first so no field data is lost if network drops
     await savePendingFamilySubmission({
       visitId: visit.visit_id,
       versionLock: visit.version_lock,
       idempotencyKey,
       members: payloadMembers,
+      answers: cleanedAnswers,
       sharedBoothIssues: cleanedIssues,
       familyFeedback: cleanedFeedback,
       submit,
@@ -706,6 +737,7 @@ export function FamilySurveyPage() {
           body: JSON.stringify({
             version_lock: visit.version_lock,
             members: payloadMembers,
+            answers: cleanedAnswers,
             shared_booth_issues: cleanedIssues,
             family_feedback: cleanedFeedback,
             respondent_name: respondentNameConsent ? respondentName.trim() || null : null,
@@ -730,6 +762,7 @@ export function FamilySurveyPage() {
         versionLock: visit.version_lock,
         idempotencyKey,
         members: payloadMembers,
+        answers: cleanedAnswers,
         sharedBoothIssues: cleanedIssues,
         familyFeedback: cleanedFeedback,
         submit,
@@ -927,7 +960,10 @@ export function FamilySurveyPage() {
                         </div>
                         <div className="text-xs text-mapu-muted mt-0.5">
                           Serial #{item.serial_number} · {item.booth_code}
-                          {item.relative_name ? ` · ${item.relative_name}` : ''}
+                          {item.house_no ? ` · House: ${item.house_no}` : ''}
+                          {item.relative_name
+                            ? ` · ${item.relative_type ? `${item.relative_type}: ` : ''}${item.relative_name}`
+                            : ''}
                         </div>
                       </div>
                       {item.submitted_conflict ? (
@@ -952,7 +988,12 @@ export function FamilySurveyPage() {
                         {selectedPrimary.full_name}
                       </div>
                       <div className="text-xs text-mapu-muted mt-0.5">
-                        Serial #{selectedPrimary.serial_number} · {selectedPrimary.short_address}
+                        Serial #{selectedPrimary.serial_number}
+                        {selectedPrimary.house_no ? ` · House: ${selectedPrimary.house_no}` : ''}
+                        {selectedPrimary.relative_name
+                          ? ` · ${selectedPrimary.relative_type ? `${selectedPrimary.relative_type}: ` : ''}${selectedPrimary.relative_name}`
+                          : ''}
+                        {` · ${selectedPrimary.short_address}`}
                       </div>
                     </div>
                     <span className="shrink-0 rounded-md bg-mapu-navy text-white px-2 py-0.5 text-[11px] font-bold">
@@ -1409,6 +1450,25 @@ export function FamilySurveyPage() {
                   setSharedIssues((prev) => ({ ...prev, notes: e.target.value }))
                 }
                 placeholder="Additional booth issue notes (optional)"
+                className="w-full rounded-lg border border-mapu-border bg-mapu-canvas px-3 py-2 text-sm text-mapu-navy focus:bg-white focus:outline-none"
+              />
+            </section>
+
+            {/* Household First Priority */}
+            <section className="rounded-xl border border-mapu-border bg-white p-4 shadow-xs space-y-2">
+              <label
+                htmlFor="family-first-priority"
+                className="block text-sm font-bold text-mapu-navy"
+              >
+                Household First Priority
+              </label>
+              <input
+                id="family-first-priority"
+                type="text"
+                disabled={visit.status === 'submitted'}
+                value={firstPriority}
+                onChange={(e) => setFirstPriority(e.target.value)}
+                placeholder="e.g. Water supply, Road repair, Drainage"
                 className="w-full rounded-lg border border-mapu-border bg-mapu-canvas px-3 py-2 text-sm text-mapu-navy focus:bg-white focus:outline-none"
               />
             </section>

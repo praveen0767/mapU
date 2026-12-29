@@ -1,17 +1,23 @@
-"""Tests for the redesigned voter-level Family Survey Excel export."""
+"""Tests for Automated Family-Wise Survey Export and Household Response Propagation."""
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from io import BytesIO
 from uuid import uuid4
 
 from openpyxl import load_workbook
 from sqlalchemy.orm import Session
 
+from mapu_api.modules.questionnaires.models import Question, SurveyVersion
 from mapu_api.modules.surveys.family_schemas import (
+    BoothPreferenceSummaryRowOut,
+    FamilyAnswerIn,
     FamilyFeedbackIn,
     FamilyMemberIn,
     FamilyMembersSaveRequest,
+    FamilySurveyReportOut,
+    FamilySurveyReportRowOut,
     SharedBoothIssuesIn,
 )
 from mapu_api.modules.surveys.family_service import (
@@ -20,149 +26,228 @@ from mapu_api.modules.surveys.family_service import (
     save_family_members_and_survey,
     start_family_interview,
 )
+from mapu_api.modules.surveys.models import ElectorRelationshipVerification
 
-EXPECTED_HEADERS = [
-    "Booth",
-    "SerialNumber",
-    "Name",
-    "Relative Name",
-    "Relative Type",
-    "Color",
-    "PersonalIssue",
-    "CommonIssue",
-    "Feedback",
+EXPECTED_DAILY_HEADERS = [
+    "Booth Number",
+    "Serial Number",
+    "House Number",
+    "Voter Name",
+    "Colour",
+    "First Priority",
+    "Issue Reported",
 ]
 
 
-def test_voter_level_excel_export_headers_order_relative_and_privacy(
-    db_session: Session, seed_family_fixture
-):
-    booth_37, booth_38, booth_99, surveyor, electors_37, e38, _e99 = seed_family_fixture(
-        elector_count=8
+def _ensure_first_priority_question(db_session: Session, sv_id) -> Question:
+    q = (
+        db_session.query(Question)
+        .filter(
+            Question.survey_version_id == sv_id,
+            Question.question_key == "first_priority_issue",
+        )
+        .first()
     )
-    # Populate relative_name and relative_type on primary and cross-booth member; leave one missing
-    electors_37[0].relative_name = "Suresh Parsekar"
-    electors_37[0].relative_type = "Husband"
-    electors_37[1].relative_name = None
-    electors_37[1].relative_type = None
-    e38.relative_name = "Laxman Naik"
-    e38.relative_type = "Father"
+    if q is None:
+        q = Question(
+            survey_version_id=sv_id,
+            question_key="first_priority_issue",
+            prompt_text="2. Booth people choices — 1st choice",
+            question_type="short_structured",
+            visit_stage="visit_1",
+            display_order=1,
+            is_required=False,
+        )
+        db_session.add(q)
+        db_session.flush()
+    return q
+
+
+def _confirm_link(db_session: Session, a_id, b_id, rel: str, surveyor_id):
+    db_session.add(
+        ElectorRelationshipVerification(
+            person_a_elector_id=a_id,
+            person_b_elector_id=b_id,
+            proposed_relationship=rel,
+            confirmed_relationship=rel,
+            verification_status="confirmed",
+            evidence_category="STRONG_SOURCE_MATCH",
+            evidence_source="electoral_roll",
+            verified_by_user_id=surveyor_id,
+            verified_at=datetime.now(UTC),
+        )
+    )
     db_session.flush()
 
+
+def test_household_propagation_father_mother_son_and_isolation(
+    db_session: Session, seed_family_fixture
+):
+    booth_37, booth_38, _booth_99, surveyor, electors_37, e38, _e99 = seed_family_fixture(
+        elector_count=10
+    )
+    sv = db_session.query(SurveyVersion).filter(SurveyVersion.status == "published").first()
+    fp_q = _ensure_first_priority_question(db_session, sv.id)
+
+    # Family 1 (House 12A in Booth 37): Father [0], Mother [1], Son [2]
+    father, mother, son = electors_37[0], electors_37[1], electors_37[2]
+    for m in (father, mother, son):
+        m.house_no = "12A"
+    father.full_name = "XY Parsekar"
+    mother.full_name = "PY Parsekar"
+    son.full_name = "DY Parsekar"
+
+    # Unrelated family with SAME surname in DIFFERENT house 13B (Booth 37)
+    other_house = electors_37[3]
+    other_house.house_no = "13B"
+    other_house.full_name = "AB Parsekar"
+
+    # Unconsented person at 12A (must NOT receive propagated answers)
+    declined_person = electors_37[4]
+    declined_person.house_no = "12A"
+    declined_person.full_name = "Declined Member"
+
+    # Different booth (Booth 38) with identical house number 12A (must NOT merge across booths)
+    e38.house_no = "12A"
+    e38.full_name = "Cross Booth Same House"
+    db_session.flush()
+
+    _confirm_link(db_session, father.id, mother.id, "wife", surveyor.id)
+    _confirm_link(db_session, father.id, son.id, "son", surveyor.id)
+    _confirm_link(db_session, father.id, e38.id, "brother", surveyor.id)  # diff booth
+
     auth_booths = {booth_37.id, booth_38.id}
-    started = start_family_interview(
+
+    # Interview ONLY Father (Family 1)
+    s1 = start_family_interview(
         db_session,
         field_worker_id=surveyor.id,
         authorized_booths=auth_booths,
-        primary_elector_id=electors_37[0].id,
+        primary_elector_id=father.id,
         consent_granted=True,
     )
-
     save_family_members_and_survey(
         db_session,
-        visit_id=started.visit_id,
+        visit_id=s1.visit_id,
         field_worker_id=surveyor.id,
         authorized_booths=auth_booths,
         payload=FamilyMembersSaveRequest(
-            version_lock=started.version_lock,
+            version_lock=s1.version_lock,
             members=[
                 FamilyMemberIn(
-                    elector_id=electors_37[0].id,
+                    elector_id=father.id,
                     is_primary=True,
                     consent_granted=True,
                     colour_grade="green",
-                    personal_issue="Water supply",
-                    follow_up_priority="High",
+                    personal_issue="Road damage",
                 ),
                 FamilyMemberIn(
-                    elector_id=electors_37[1].id,
+                    elector_id=declined_person.id,
                     is_primary=False,
-                    consent_granted=True,
-                    colour_grade="yellow",
-                    personal_issue="Employment",
-                ),
-                FamilyMemberIn(
-                    elector_id=e38.id,
-                    is_primary=False,
-                    consent_granted=True,
-                    colour_grade="red",
-                    personal_issue="Streetlight",
-                ),
-                FamilyMemberIn(
-                    elector_id=electors_37[2].id,
-                    is_primary=False,
-                    consent_granted=False,  # Must be excluded from export
+                    consent_granted=False,  # Explicitly unconsented
                     personal_issue="Must not appear",
                 ),
             ],
-            shared_booth_issues=SharedBoothIssuesIn(
-                categories=["Road and drainage"],
-                notes="Main lane culvert",
-            ),
-            family_feedback=FamilyFeedbackIn(
-                comments="Repair requested",
-                follow_up_consent=True,
-                contact_phone="9999988888",  # Must NOT be exported by default
-            ),
+            answers=[
+                FamilyAnswerIn(
+                    question_id=fp_q.id,
+                    elector_id=None,
+                    text_value="Water supply",
+                )
+            ],
+            shared_booth_issues=SharedBoothIssuesIn(categories=["Drainage"]),
+            family_feedback=FamilyFeedbackIn(comments="Prompt fix"),
             submit=True,
         ),
     )
 
-    report = query_family_survey_report(db_session, authorized_booth_ids=auth_booths)
-    assert report.total_families == 1
-    assert report.total_rows == 3  # 3 consenting members; unconsented 4th excluded
-    assert report.preference_summary == []  # No preference responses saved -> no sheet
+    # Interview Other House 13B separately with different response
+    s2 = start_family_interview(
+        db_session,
+        field_worker_id=surveyor.id,
+        authorized_booths=auth_booths,
+        primary_elector_id=other_house.id,
+        consent_granted=True,
+    )
+    save_family_members_and_survey(
+        db_session,
+        visit_id=s2.visit_id,
+        field_worker_id=surveyor.id,
+        authorized_booths=auth_booths,
+        payload=FamilyMembersSaveRequest(
+            version_lock=s2.version_lock,
+            members=[
+                FamilyMemberIn(
+                    elector_id=other_house.id,
+                    is_primary=True,
+                    consent_granted=True,
+                    colour_grade="red",
+                    personal_issue="Street lighting",
+                )
+            ],
+            answers=[
+                FamilyAnswerIn(
+                    question_id=fp_q.id,
+                    elector_id=None,
+                    text_value="Drainage",
+                )
+            ],
+            submit=True,
+        ),
+    )
+
+    report = query_family_survey_report(
+        db_session, authorized_booth_ids=auth_booths, status="submitted"
+    )
+    # Expect 4 exported rows: Father, Mother, Son (12A) + Other House (13B)
+    # Excluded: declined_person (unconsented), e38 (different booth)
+    assert report.total_rows == 4
+    assert report.data_quality.total_submitted_interviews == 2
+    assert report.data_quality.total_household_propagated_rows == 2
+    assert report.data_quality.consent_excluded_records >= 1
+
+    by_id = {r.serial_number: r for r in report.rows}
+    assert father.serial_number in by_id
+    assert mother.serial_number in by_id
+    assert son.serial_number in by_id
+    assert other_house.serial_number in by_id
+    assert declined_person.serial_number not in by_id
+    assert e38.serial_number not in by_id
+
+    for ser in (father.serial_number, mother.serial_number, son.serial_number):
+        assert by_id[ser].colour_grade == "green"
+        assert by_id[ser].first_priority == "Water supply"
+        assert by_id[ser].issue_reported == "Road damage"
+    assert by_id[father.serial_number].is_propagated is False
+    assert by_id[mother.serial_number].is_propagated is True
+    assert by_id[son.serial_number].is_propagated is True
+
+    # Other house 13B keeps its own response
+    assert by_id[other_house.serial_number].colour_grade == "red"
+    assert by_id[other_house.serial_number].first_priority == "Drainage"
+    assert by_id[other_house.serial_number].issue_reported == "Street lighting"
 
     xlsx = build_family_surveys_excel(report)
     wb = load_workbook(BytesIO(xlsx))
-    assert wb.sheetnames == ["Family Survey Register"]
-    ws = wb["Family Survey Register"]
+    assert wb.sheetnames[:3] == [
+        "Daily Family Survey",
+        "Household Mapping Audit",
+        "Data Quality",
+    ]
+
+    ws = wb["Daily Family Survey"]
     assert ws.freeze_panes == "A2"
-    assert [ws.cell(row=1, column=i).value for i in range(1, 10)] == EXPECTED_HEADERS
-    assert ws.max_row == 4  # 1 header + 3 consenting members
-
-    # Row 2: primary voter in booth_37
-    assert ws.cell(row=2, column=1).value == booth_37.code
-    assert ws.cell(row=2, column=2).value == electors_37[0].serial_number
-    assert isinstance(ws.cell(row=2, column=2).value, int)
-    assert ws.cell(row=2, column=4).value == "Suresh Parsekar"
-    assert ws.cell(row=2, column=5).value == "Husband"
-    assert ws.cell(row=2, column=6).value == "Green"
-    assert ws.cell(row=2, column=7).value == "Water supply"
-    assert "Road and drainage" in ws.cell(row=2, column=8).value
-    assert "Repair requested" in ws.cell(row=2, column=9).value
-    assert "9999988888" not in ws.cell(row=2, column=9).value
-
-    # Row 3: second consenting member in booth_37 with missing relative_name -> blank, shared issues/feedback repeated
-    assert ws.cell(row=3, column=1).value == booth_37.code
-    assert ws.cell(row=3, column=2).value == electors_37[1].serial_number
-    assert (ws.cell(row=3, column=4).value or "") == ""
-    assert ws.cell(row=3, column=6).value == "Yellow"
-    assert ws.cell(row=3, column=7).value == "Employment"
-    assert "Road and drainage" in ws.cell(row=3, column=8).value
-    assert "Repair requested" in ws.cell(row=3, column=9).value
-
-    # Row 4: cross-booth member keeps its own booth_38 code and serial
-    assert ws.cell(row=4, column=1).value == booth_38.code
-    assert ws.cell(row=4, column=2).value == e38.serial_number
-    assert ws.cell(row=4, column=4).value == "Laxman Naik"
-    assert ws.cell(row=4, column=5).value == "Father"
-    assert ws.cell(row=4, column=6).value == "Red"
-
-    # Unauthorized booth_99 returns 0 rows when queried alone
-    scoped_out = query_family_survey_report(db_session, authorized_booth_ids={booth_99.id})
-    assert scoped_out.total_rows == 0
-    assert uuid4() != booth_99.id
+    assert [ws.cell(row=1, column=i).value for i in range(1, 8)] == EXPECTED_DAILY_HEADERS
+    assert ws.max_row == 5  # 1 header + 4 rows
+    # Sorted by Booth -> House Number (12A before 13B) -> Serial Number
+    assert ws.cell(row=2, column=3).value == "12A"
+    assert ws.cell(row=3, column=3).value == "12A"
+    assert ws.cell(row=4, column=3).value == "12A"
+    assert ws.cell(row=5, column=3).value == "13B"
 
 
-def test_booth_preference_summary_aggregates_and_suppresses_small_groups():
+def test_missing_answers_display_not_recorded_and_preference_summary_sheet():
     from datetime import date
-
-    from mapu_api.modules.surveys.family_schemas import (
-        BoothPreferenceSummaryRowOut,
-        FamilySurveyReportOut,
-        FamilySurveyReportRowOut,
-    )
 
     report = FamilySurveyReportOut(
         total_rows=1,
@@ -177,14 +262,17 @@ def test_booth_preference_summary_aggregates_and_suppresses_small_groups():
                 member_booth_code="AC01-039",
                 surveyor_id=uuid4(),
                 surveyor_name="Surveyor",
-                survey_date_ist=date(2026, 12, 27),
+                survey_date_ist=date(2026, 12, 30),
                 submission_status="submitted",
                 primary_voter_name="Neeta Parsekar",
                 voter_name="Neeta Parsekar",
+                house_no=None,
                 relative_name="Suresh Parsekar",
                 relative_type="Husband",
                 serial_number=11,
-                colour_grade="green",
+                colour_grade="not_recorded",
+                first_priority=None,
+                issue_reported=None,
                 consent_status="granted",
             )
         ],
@@ -198,13 +286,9 @@ def test_booth_preference_summary_aggregates_and_suppresses_small_groups():
     )
     xlsx = build_family_surveys_excel(report)
     wb = load_workbook(BytesIO(xlsx))
-    assert wb.sheetnames == ["Family Survey Register", "Booth Preference Summary"]
-    ws_pref = wb["Booth Preference Summary"]
-    assert [ws_pref.cell(row=1, column=i).value for i in range(1, 4)] == [
-        "Booth",
-        "Response option",
-        "Response count",
-    ]
-    assert ws_pref.cell(row=2, column=1).value == "AC01-039"
-    assert ws_pref.cell(row=2, column=2).value == "Option A"
-    assert ws_pref.cell(row=2, column=3).value == 6
+    ws = wb["Daily Family Survey"]
+    assert ws.cell(row=2, column=3).value == "Not Recorded"
+    assert ws.cell(row=2, column=5).value == "Not Recorded"
+    assert ws.cell(row=2, column=6).value == "Not Recorded"
+    assert ws.cell(row=2, column=7).value == "Not Recorded"
+    assert "Booth Preference Summary" in wb.sheetnames

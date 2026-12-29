@@ -393,7 +393,7 @@ def test_family_survey_10_members_cross_booth_export(db_session: Session):
     assert len(summaries) == 1
     assert summaries[0].member_count == 10
 
-    # Report + Excel export produces 1 row per consenting family member (10 rows) with all 9 voter-level columns
+    # Report + Excel export produces 1 row per consenting family member (10 rows) with strict 7 columns
     report = query_family_survey_report(
         db_session, authorized_booth_ids=auth_booths, booth_id=booth_37.id
     )
@@ -402,19 +402,17 @@ def test_family_survey_10_members_cross_booth_export(db_session: Session):
     xlsx = build_family_surveys_excel(report)
     wb = load_workbook(BytesIO(xlsx))
     ws = wb.active
-    assert ws.title == "Family Survey Register"
+    assert ws.title == "Daily Family Survey"
     assert ws.max_row == 11  # 1 header + 10 member rows
-    assert ws.max_column == 9
-    assert [ws.cell(row=1, column=i).value for i in range(1, 10)] == [
-        "Booth",
-        "SerialNumber",
-        "Name",
-        "Relative Name",
-        "Relative Type",
-        "Color",
-        "PersonalIssue",
-        "CommonIssue",
-        "Feedback",
+    assert ws.max_column == 7
+    assert [ws.cell(row=1, column=i).value for i in range(1, 8)] == [
+        "Booth Number",
+        "Serial Number",
+        "House Number",
+        "Voter Name",
+        "Colour",
+        "First Priority",
+        "Issue Reported",
     ]
 
     # Cross-booth member (e38) keeps its own member_booth_code (booth_38.code)

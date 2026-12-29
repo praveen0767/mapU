@@ -243,7 +243,7 @@ def get_booth_family_surveys(
     colour_grade: Literal["green", "yellow", "red", "not_recorded"] | None = Query(default=None),
     survey_date: date | None = Query(default=None),
     surveyor_id: UUID | None = Query(default=None),
-    status: Literal["draft", "submitted"] | None = Query(default=None),
+    status: Literal["draft", "submitted", "all"] = Query(default="submitted"),
     auth: AuthContext = Depends(require_permission(PERM_GEOGRAPHY_READ)),
     db: Session = Depends(get_db),
 ) -> FamilySurveyReportOut:
@@ -272,7 +272,7 @@ def export_family_surveys_xlsx(
     colour_grade: Literal["green", "yellow", "red", "not_recorded"] | None = Query(default=None),
     survey_date: date | None = Query(default=None),
     surveyor_id: UUID | None = Query(default=None),
-    status: Literal["draft", "submitted"] | None = Query(default=None),
+    status: Literal["draft", "submitted", "all"] = Query(default="submitted"),
     auth: AuthContext = Depends(require_permission(PERM_GEOGRAPHY_READ)),
     db: Session = Depends(get_db),
 ) -> Response:
@@ -289,7 +289,7 @@ def export_family_surveys_xlsx(
             colour_grade=colour_grade,
             survey_date=survey_date,
             field_worker_id=surveyor_id,
-            status=status,
+            status=None if status == "all" else status,
         )
         xlsx_bytes = build_family_surveys_excel(report)
     record_audit_event(

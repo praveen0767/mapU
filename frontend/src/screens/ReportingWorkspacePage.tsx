@@ -188,6 +188,36 @@ export function ReportingWorkspacePage() {
                 setDailyExporting(true);
                 try {
                   const params = new URLSearchParams();
+                  params.set('survey_date', dailyDate);
+                  if (boothId) params.set('booth_id', boothId);
+                  params.set('status', 'submitted');
+                  await apiDownloadFile(
+                    `/reports/family-surveys/export?${params.toString()}`,
+                    { method: 'GET' },
+                    `mapU_Daily_Family_Survey_${dailyDate}.xlsx`
+                  );
+                } catch (err) {
+                  setError(
+                    err instanceof ApiError
+                      ? err.message
+                      : 'Failed to download the daily family survey Excel.'
+                  );
+                } finally {
+                  setDailyExporting(false);
+                }
+              }}
+              className="h-9 inline-flex items-center gap-1.5 px-3.5 rounded-md bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 disabled:opacity-50"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>{dailyExporting ? 'Exporting…' : 'Download Daily Family Excel'}</span>
+            </button>
+            <button
+              type="button"
+              disabled={dailyExporting}
+              onClick={async () => {
+                setDailyExporting(true);
+                try {
+                  const params = new URLSearchParams();
                   if (periodStart) params.set('period_start', periodStart);
                   if (periodEnd) params.set('period_end', periodEnd);
                   if (!periodStart && !periodEnd) params.set('target_date', dailyDate);
