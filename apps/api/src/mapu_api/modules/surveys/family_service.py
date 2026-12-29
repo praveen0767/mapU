@@ -29,7 +29,7 @@ from mapu_api.modules.assignments.models import (
 )
 from mapu_api.modules.audit.service import record_audit_event
 from mapu_api.modules.consent.models import ConsentDisposition, ConsentVersion
-from mapu_api.modules.organisation.models import Booth, User
+from mapu_api.modules.organisation.models import AuditEvent, Booth, User
 from mapu_api.modules.questionnaires.models import Question, QuestionOption, SurveyVersion
 from mapu_api.modules.reports.daily_export import safe_excel_cell
 from mapu_api.modules.surveys.family_schemas import (
@@ -757,6 +757,11 @@ def save_family_members_and_survey(
         for i, m in enumerate(payload.members)
         if i == primary_idx or m.consent_granted is True
     ]
+    declined_member_count = sum(
+        1
+        for i, m in enumerate(payload.members)
+        if i != primary_idx and m.consent_granted is not True
+    )
     consenting_ids = {m.elector_id for _, m in consenting_members}
 
     for ans in payload.answers:
@@ -923,6 +928,16 @@ def save_family_members_and_survey(
             outcome="success",
             request_id=request_id,
         )
+        for _ in range(declined_member_count):
+            record_audit_event(
+                db,
+                actor_user_id=field_worker_id,
+                action="family_member.consent_declined",
+                target_type="visit",
+                target_id=visit.id,
+                outcome="declined",
+                request_id=request_id,
+            )
     else:
         record_audit_event(
             db,
@@ -1063,6 +1078,111 @@ def _extract_issue_text(
     return "; ".join(parts) if parts else None
 
 
+def _count_consent_excluded(
+    db: Session,
+    *,
+    authorized_booth_ids: set[UUID],
+    booth_id: UUID | None = None,
+    booth_codes: list[str] | None = None,
+    survey_date: date | None = None,
+    field_worker_id: UUID | None = None,
+    status: str | None = None,
+) -> int:
+    scoped_booths = {booth_id} if booth_id is not None else set(authorized_booth_ids)
+    if booth_codes:
+        code_booths = set(db.scalars(select(Booth.id).where(Booth.code.in_(booth_codes))))
+        scoped_booths = scoped_booths & code_booths
+    if not scoped_booths:
+        return 0
+
+    start_utc = end_utc = None
+    if survey_date is not None:
+        start_ist = datetime.combine(survey_date, time.min, tzinfo=_IST)
+        start_utc = start_ist.astimezone(UTC)
+        end_utc = (start_ist + timedelta(days=1)).astimezone(UTC)
+
+    # 1. Any VisitElector rows with consent_granted=False on scoped family visits
+    ve_stmt = (
+        select(func.count(func.distinct(VisitElector.id)))
+        .select_from(VisitElector)
+        .join(Visit, Visit.id == VisitElector.visit_id)
+        .join(Assignment, Assignment.id == Visit.assignment_id)
+        .where(
+            Visit.is_family_survey.is_(True),
+            VisitElector.consent_granted.is_(False),
+            Assignment.booth_id.in_(scoped_booths),
+        )
+    )
+    if field_worker_id:
+        ve_stmt = ve_stmt.where(Visit.field_worker_id == field_worker_id)
+    if status in ("draft", "submitted"):
+        ve_stmt = ve_stmt.where(Visit.status == status)
+    if start_utc is not None and end_utc is not None:
+        ve_stmt = ve_stmt.where(Visit.last_saved_at >= start_utc, Visit.last_saved_at < end_utc)
+    ve_declined = int(db.scalar(ve_stmt) or 0)
+
+    # 2. Declined family members recorded via non-identifying AuditEvent on scoped visits
+    ae_member_stmt = (
+        select(func.count(func.distinct(AuditEvent.id)))
+        .select_from(AuditEvent)
+        .join(Visit, Visit.id == AuditEvent.target_id)
+        .join(Assignment, Assignment.id == Visit.assignment_id)
+        .where(
+            AuditEvent.action == "family_member.consent_declined",
+            AuditEvent.target_type == "visit",
+            Visit.is_family_survey.is_(True),
+            Assignment.booth_id.in_(scoped_booths),
+        )
+    )
+    if field_worker_id:
+        ae_member_stmt = ae_member_stmt.where(Visit.field_worker_id == field_worker_id)
+    if status in ("draft", "submitted"):
+        ae_member_stmt = ae_member_stmt.where(Visit.status == status)
+    if start_utc is not None and end_utc is not None:
+        ae_member_stmt = ae_member_stmt.where(
+            Visit.last_saved_at >= start_utc, Visit.last_saved_at < end_utc
+        )
+    ae_member_declined = int(db.scalar(ae_member_stmt) or 0)
+
+    # 3. Declined primary family interview starts (start_family_interview with consent_granted=False)
+    ae_start_stmt = (
+        select(func.count(func.distinct(AuditEvent.id)))
+        .select_from(AuditEvent)
+        .where(
+            AuditEvent.action == "family_interview.consent_declined",
+            AuditEvent.target_type == "booth",
+            AuditEvent.target_id.in_(scoped_booths),
+        )
+    )
+    if field_worker_id:
+        ae_start_stmt = ae_start_stmt.where(AuditEvent.actor_user_id == field_worker_id)
+    if start_utc is not None and end_utc is not None:
+        ae_start_stmt = ae_start_stmt.where(
+            AuditEvent.created_at >= start_utc, AuditEvent.created_at < end_utc
+        )
+    ae_start_declined = int(db.scalar(ae_start_stmt) or 0)
+
+    # 4. Declined ConsentDispositions on scoped assignments
+    cd_stmt = (
+        select(func.count(func.distinct(ConsentDisposition.id)))
+        .select_from(ConsentDisposition)
+        .join(Assignment, Assignment.id == ConsentDisposition.assignment_id)
+        .where(
+            ConsentDisposition.outcome == "declined",
+            Assignment.booth_id.in_(scoped_booths),
+        )
+    )
+    if field_worker_id:
+        cd_stmt = cd_stmt.where(Assignment.field_worker_id == field_worker_id)
+    if start_utc is not None and end_utc is not None:
+        cd_stmt = cd_stmt.where(
+            ConsentDisposition.recorded_at >= start_utc, ConsentDisposition.recorded_at < end_utc
+        )
+    cd_declined = int(db.scalar(cd_stmt) or 0)
+
+    return ve_declined + ae_member_declined + ae_start_declined + cd_declined
+
+
 def query_family_survey_report(
     db: Session,
     *,
@@ -1135,22 +1255,26 @@ def query_family_survey_report(
             Visit.last_saved_at < end_ist.astimezone(UTC),
         )
 
+    consent_excluded_count = _count_consent_excluded(
+        db,
+        authorized_booth_ids=authorized_booth_ids,
+        booth_id=booth_id,
+        booth_codes=booth_codes,
+        survey_date=survey_date,
+        field_worker_id=field_worker_id,
+        status=status,
+    )
+
     raw_rows = db.execute(stmt).all()
     if not raw_rows:
-        return FamilySurveyReportOut(total_rows=0, total_families=0, rows=[])
+        return FamilySurveyReportOut(
+            total_rows=0,
+            total_families=0,
+            rows=[],
+            data_quality=DataQualitySummaryOut(consent_excluded_records=consent_excluded_count),
+        )
 
     visit_ids = {v.id for _, v, _, _, _, _, _, _ in raw_rows}
-    consent_excluded_count = int(
-        db.scalar(
-            select(func.count())
-            .select_from(VisitElector)
-            .where(
-                VisitElector.visit_id.in_(visit_ids),
-                VisitElector.consent_granted.is_(False),
-            )
-        )
-        or 0
-    )
 
     primary_map: dict[UUID, tuple[UUID, str, int]] = {}
     for ve, be in db.execute(

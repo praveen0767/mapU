@@ -292,3 +292,115 @@ def test_missing_answers_display_not_recorded_and_preference_summary_sheet():
     assert ws.cell(row=2, column=6).value == "Not Recorded"
     assert ws.cell(row=2, column=7).value == "Not Recorded"
     assert "Booth Preference Summary" in wb.sheetnames
+
+
+def test_consent_excluded_counts_scope_and_fully_consented_zero(
+    db_session: Session, seed_family_fixture
+):
+    import pytest
+
+    from mapu_api.core.errors import AppError
+
+    booth_37, booth_38, booth_99, surveyor, electors_37, _e38, e99 = seed_family_fixture(
+        elector_count=6
+    )
+
+    # 1. Fully consented family in booth_38 -> 0 consent_excluded_records
+    s38 = start_family_interview(
+        db_session,
+        field_worker_id=surveyor.id,
+        authorized_booths={booth_38.id},
+        primary_elector_id=_e38.id,
+        consent_granted=True,
+    )
+    save_family_members_and_survey(
+        db_session,
+        visit_id=s38.visit_id,
+        field_worker_id=surveyor.id,
+        authorized_booths={booth_38.id},
+        payload=FamilyMembersSaveRequest(
+            version_lock=s38.version_lock,
+            members=[
+                FamilyMemberIn(
+                    elector_id=_e38.id,
+                    is_primary=True,
+                    consent_granted=True,
+                    colour_grade="green",
+                )
+            ],
+            submit=True,
+        ),
+    )
+    r38 = query_family_survey_report(
+        db_session, authorized_booth_ids={booth_38.id}, status="submitted"
+    )
+    assert r38.data_quality.consent_excluded_records == 0
+
+    # 2. Declined primary interview in booth_37 (no consenting visit created)
+    with pytest.raises(AppError) as exc:
+        start_family_interview(
+            db_session,
+            field_worker_id=surveyor.id,
+            authorized_booths={booth_37.id},
+            primary_elector_id=electors_37[0].id,
+            consent_granted=False,
+        )
+    assert exc.value.code == "CONSENT_DECLINED"
+
+    # 3. Declined primary interview in unauthorized booth_99 must NOT be counted for booth_37
+    with pytest.raises(AppError):
+        start_family_interview(
+            db_session,
+            field_worker_id=surveyor.id,
+            authorized_booths={booth_99.id},
+            primary_elector_id=e99.id,
+            consent_granted=False,
+        )
+
+    # 4. Consented visit in booth_37 with 2 declined family members
+    s37 = start_family_interview(
+        db_session,
+        field_worker_id=surveyor.id,
+        authorized_booths={booth_37.id},
+        primary_elector_id=electors_37[1].id,
+        consent_granted=True,
+    )
+    save_family_members_and_survey(
+        db_session,
+        visit_id=s37.visit_id,
+        field_worker_id=surveyor.id,
+        authorized_booths={booth_37.id},
+        payload=FamilyMembersSaveRequest(
+            version_lock=s37.version_lock,
+            members=[
+                FamilyMemberIn(
+                    elector_id=electors_37[1].id,
+                    is_primary=True,
+                    consent_granted=True,
+                    colour_grade="yellow",
+                ),
+                FamilyMemberIn(
+                    elector_id=electors_37[2].id,
+                    is_primary=False,
+                    consent_granted=False,
+                    personal_issue="Private issue 1",
+                ),
+                FamilyMemberIn(
+                    elector_id=electors_37[3].id,
+                    is_primary=False,
+                    consent_granted=False,
+                    personal_issue="Private issue 2",
+                ),
+            ],
+            submit=True,
+        ),
+    )
+
+    r37 = query_family_survey_report(
+        db_session, authorized_booth_ids={booth_37.id}, status="submitted"
+    )
+    assert r37.total_rows == 1  # Only consented primary exported
+    assert r37.data_quality.consent_excluded_records == 3  # 1 declined start + 2 declined members
+    xlsx = build_family_surveys_excel(r37)
+    assert b"Private issue 1" not in xlsx
+    assert b"Private issue 2" not in xlsx

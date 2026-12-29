@@ -7,6 +7,9 @@ interface GeospatialLegendProps {
   boundaryStatus: BoundaryVerificationStatus;
   verifiedBoothCount: number;
   candidateCount: number;
+  cadreTotal?: number;
+  cadreBoothCount?: number;
+  cadreLayerVisible?: boolean;
 }
 
 export function GeospatialLegend({
@@ -14,6 +17,9 @@ export function GeospatialLegend({
   boundaryStatus,
   verifiedBoothCount,
   candidateCount,
+  cadreTotal = 0,
+  cadreBoothCount = 0,
+  cadreLayerVisible = false,
 }: GeospatialLegendProps) {
   const modeItems =
     markerMode === 'operational'
@@ -56,6 +62,16 @@ export function GeospatialLegend({
           <span className="inline-flex items-center gap-1.5 text-amber-800 font-medium">
             <span className="w-2.5 h-2.5 rounded-full border-2 border-amber-600 bg-amber-100 inline-block" />
             <span>Candidate Preview ({candidateCount})</span>
+          </span>
+        )}
+        {cadreLayerVisible && cadreTotal > 0 && (
+          <span className="inline-flex items-center gap-1.5 text-violet-900 font-medium">
+            <span className="inline-flex items-center justify-center w-4 h-4 rounded-full border-2 border-violet-600 bg-violet-100 text-[8px] font-bold text-violet-900">
+              #
+            </span>
+            <span>
+              Party Cadre ({cadreTotal.toLocaleString()}) · {cadreBoothCount} booths
+            </span>
           </span>
         )}
       </div>

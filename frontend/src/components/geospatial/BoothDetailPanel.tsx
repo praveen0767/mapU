@@ -15,12 +15,14 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '../../api/client';
 import { StatusPill } from '../ui/EnterprisePrimitives';
+import { BoothCadreCard, CadreConstituencyCard } from './CadreGeospatialSections';
 import { GeographicQualityPanel } from './GeographicQualityPanel';
 import { operationalStateLabel } from './mapLayers';
 import type {
   BoothGeospatialOut,
   BoothOperationalMapItemOut,
   BoothVoterListOut,
+  ConstituencyCadreGeospatialOut,
   ConstituencyGeometryOut,
   ConstituencyOperationalMapOut,
   GeographicQualityOut,
@@ -31,8 +33,10 @@ interface BoothDetailPanelProps {
   selectedOperational: BoothOperationalMapItemOut | null;
   constituencyGeometry: ConstituencyGeometryOut | null;
   constituencyOperational: ConstituencyOperationalMapOut | null;
+  cadreData?: ConstituencyCadreGeospatialOut | null;
   quality: GeographicQualityOut | null;
   isAdmin: boolean;
+  onSelectBooth?: (boothId: string) => void;
   onClearBooth: () => void;
   onOpenVerifyForBooth: (boothId: string) => void;
   onAskGappa: () => void;
@@ -43,8 +47,10 @@ export function BoothDetailPanel({
   selectedOperational,
   constituencyGeometry,
   constituencyOperational,
+  cadreData = null,
   quality,
   isAdmin,
+  onSelectBooth,
   onClearBooth,
   onOpenVerifyForBooth,
   onAskGappa,
@@ -180,6 +186,8 @@ export function BoothDetailPanel({
             </div>
           </div>
         )}
+
+        <CadreConstituencyCard cadreData={cadreData} onSelectBooth={onSelectBooth} />
 
         <GeographicQualityPanel quality={quality} />
       </div>
@@ -321,6 +329,9 @@ export function BoothDetailPanel({
           </div>
         )}
       </div>
+
+      {/* Party Cadres mapped to this booth */}
+      <BoothCadreCard boothId={selectedBooth.booth_id} cadreData={cadreData} />
 
       {/* Coordinate & Verification Block */}
       <div className="rounded-lg border border-mapu-border bg-mapu-canvas/50 p-3 space-y-2 text-xs">
