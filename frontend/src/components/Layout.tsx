@@ -61,8 +61,9 @@ function getNavItems(roles: RoleCode[]): NavItem[] {
   const isCoordinator = roles.includes('COORDINATOR');
   const isAuditor = roles.includes('AUDITOR');
   const isFieldWorker = roles.includes('FIELD_WORKER');
+  const isResearcherOnly = isResearcher && !isAdmin && !isCoordinator && !isAuditor && !isFieldWorker;
 
-  if (isAdmin || isResearcher || isAuditor) {
+  if (isAdmin || isAuditor) {
     items.push({
       to: '/command-centre',
       labelKey: 'nav.commandCentre',
@@ -86,6 +87,8 @@ function getNavItems(roles: RoleCode[]): NavItem[] {
       groupKey: 'shell.groupExplore',
       icon: MapPin,
     });
+  }
+  if (isAdmin) {
     items.push({
       to: '/booths',
       labelKey: 'nav.boothRegistry',
@@ -98,6 +101,8 @@ function getNavItems(roles: RoleCode[]): NavItem[] {
       groupKey: 'shell.groupExplore',
       icon: BarChart3,
     });
+  }
+  if (isAdmin || isResearcher) {
     items.push({
       to: '/cadres',
       labelKey: 'nav.cadreDirectory',
@@ -105,13 +110,15 @@ function getNavItems(roles: RoleCode[]): NavItem[] {
       icon: Users,
     });
   }
-  if (isResearcher || isAdmin) {
+  if (isAdmin) {
     items.push({
       to: '/researcher/questionnaires',
       labelKey: 'nav.questionnaires',
       groupKey: 'shell.groupOperations',
       icon: FileQuestion,
     });
+  }
+  if (isResearcher || isAdmin) {
     items.push({
       to: '/researcher/summaries',
       fallbackLabel: 'Research Summaries',
@@ -163,7 +170,7 @@ function getNavItems(roles: RoleCode[]): NavItem[] {
       icon: ClipboardList,
     });
   }
-  if (isResearcher || isAdmin || isAuditor) {
+  if (isAdmin || isAuditor) {
     items.push({
       to: '/data-hub',
       labelKey: 'nav.dataHub',
@@ -171,7 +178,7 @@ function getNavItems(roles: RoleCode[]): NavItem[] {
       icon: Database,
     });
   }
-  if (isResearcher || isAdmin || isCoordinator || isAuditor) {
+  if (isAdmin || isCoordinator || isAuditor) {
     items.push({
       to: '/knowledge',
       labelKey: 'nav.knowledge',
@@ -179,7 +186,7 @@ function getNavItems(roles: RoleCode[]): NavItem[] {
       icon: BookOpen,
     });
   }
-  if (isAdmin || isResearcher) {
+  if (isAdmin) {
     items.push({
       to: '/reports',
       labelKey: 'nav.reports',
@@ -210,12 +217,14 @@ function getNavItems(roles: RoleCode[]): NavItem[] {
       icon: ShieldCheck,
     });
   }
-  items.push({
-    to: '/settings',
-    labelKey: 'nav.settings',
-    groupKey: 'shell.groupControl',
-    icon: Settings,
-  });
+  if (!isResearcherOnly) {
+    items.push({
+      to: '/settings',
+      labelKey: 'nav.settings',
+      groupKey: 'shell.groupControl',
+      icon: Settings,
+    });
+  }
   return items;
 }
 
