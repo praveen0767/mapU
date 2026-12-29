@@ -137,7 +137,6 @@ def _consent_eligibility(
     return "NOT VERIFIED — Unknown persisted disposition", False
 
 
-
 def _find_answer_by_key(answers: dict[str, object], key: str) -> str:
     """Return the non-empty answer for a questionnaire key, regardless of prompt version."""
     for identity, value in answers.items():
@@ -241,7 +240,11 @@ def build_daily_survey_workbook(
     if survey_version_id:
         stmt = stmt.where(Visit.survey_version_id == survey_version_id)
     if authorized_booth_ids is not None:
-        stmt = stmt.where(Booth.id.in_(authorized_booth_ids)) if authorized_booth_ids else stmt.where(False)
+        stmt = (
+            stmt.where(Booth.id.in_(authorized_booth_ids))
+            if authorized_booth_ids
+            else stmt.where(False)
+        )
 
     rows = list(db.execute(stmt).all())
     visit_ids = [v.id for v, *_ in rows]
