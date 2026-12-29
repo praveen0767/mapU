@@ -105,6 +105,17 @@ export interface Question {
   options: QuestionOption[];
 }
 
+export interface FamilyAnswerInput {
+  question_id: string;
+  elector_id: string | null;
+  option_ids: string[];
+  yes_no_value: boolean | null;
+  numeric_value: number | null;
+  text_value: string | null;
+}
+
+export interface FamilyAnswerOut extends FamilyAnswerInput {}
+
 export interface WorkflowConfig {
   workflow_mode: 'single_visit' | 'two_visit';
   visit_count: 1 | 2;
@@ -1581,6 +1592,7 @@ export interface FamilySurveyDetail {
   respondent_name?: string | null;
   respondent_name_consent_at?: string | null;
   members: FamilyMemberOut[];
+  answers: FamilyAnswerOut[];
   shared_booth_issues: SharedBoothIssues;
   family_feedback: FamilyFeedback;
 }

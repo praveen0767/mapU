@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from hashlib import sha256
@@ -14,7 +15,7 @@ from openpyxl.formatting.rule import FormulaRule
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.table import Table, TableStyleInfo
-from sqlalchemy import func, select, tuple_
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from mapu_api.modules.assignments.models import Assignment, BoothElector, HouseholdReference
@@ -22,7 +23,7 @@ from mapu_api.modules.consent.models import ConsentDisposition
 from mapu_api.modules.organisation.models import Booth, Constituency, User
 from mapu_api.modules.questionnaires.models import Question, QuestionOption, SurveyVersion
 from mapu_api.modules.surveys.models import Response as SurveyResponse
-from mapu_api.modules.surveys.models import ResponseSelectedOption, Visit
+from mapu_api.modules.surveys.models import ResponseSelectedOption, Visit, VisitElector
 
 IST = ZoneInfo("Asia/Kolkata")
 _FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
@@ -136,6 +137,44 @@ def _consent_eligibility(
     return "NOT VERIFIED — Unknown persisted disposition", False
 
 
+def _find_answer_by_key(answers: dict[str, object], key: str) -> str:
+    """Return the non-empty answer for a questionnaire key, regardless of prompt version."""
+    for identity, value in answers.items():
+        if identity.split("|", 1)[0] == key and value not in (None, ""):
+            return str(value).strip()
+    return ""
+
+
+def _format_shared_issue(raw: str | None) -> str:
+    """Decode family shared issue JSON into readable categories and notes."""
+    if not raw:
+        return ""
+    try:
+        parsed = json.loads(raw)
+    except (TypeError, ValueError):
+        return raw.strip()
+    if not isinstance(parsed, dict):
+        return raw.strip()
+    parts: list[str] = []
+    categories = parsed.get("categories")
+    if isinstance(categories, list):
+        parts.extend(str(item).strip() for item in categories if str(item).strip())
+    notes = parsed.get("notes")
+    if isinstance(notes, str) and notes.strip():
+        parts.append(notes.strip())
+    return " | ".join(parts)
+
+
+def _colour_label(value: str | None) -> str:
+    normalized = (value or "").strip().lower()
+    return {
+        "green": "Green",
+        "yellow": "Yellow",
+        "red": "Red",
+        "not_recorded": "Not Recorded",
+    }.get(normalized, "Not Recorded")
+
+
 def build_daily_survey_workbook(
     db: Session,
     *,
@@ -150,7 +189,12 @@ def build_daily_survey_workbook(
     authorized_booth_ids: set[UUID] | None = None,
     environment_name: str = "production",
 ) -> tuple[bytes, dict[str, int]]:
-    """Build a dynamic, version-aware workbook without dropping unlinked visits."""
+    """Create a consent-gated, voter-linked daily register and audit worksheets.
+
+    Main sheet rows are one per exact elector linked to a submitted, explicitly
+    consented visit. Family surveys include only individually consented VisitElector
+    rows. Missing saved answers remain Not Recorded; no values are inferred.
+    """
     if status not in (None, "all", "draft", "submitted"):
         raise ValueError("status must be all, draft, or submitted")
     if period_start and period_end and period_start > period_end:
@@ -201,88 +245,22 @@ def build_daily_survey_workbook(
             if authorized_booth_ids
             else stmt.where(False)
         )
-    rows = list(db.execute(stmt).all())
 
+    rows = list(db.execute(stmt).all())
     visit_ids = [v.id for v, *_ in rows]
     assignment_ids = [a.id for _, a, *_ in rows]
-    sv_ids = {sv.id for *_, sv, _, _ in rows}
+    survey_version_ids = {sv.id for *_, sv, _, _ in rows}
 
     questions_by_version: dict[UUID, list[Question]] = {}
     question_by_id: dict[UUID, Question] = {}
-    if sv_ids:
+    if survey_version_ids:
         for q in db.scalars(
             select(Question)
-            .where(Question.survey_version_id.in_(sv_ids))
+            .where(Question.survey_version_id.in_(survey_version_ids))
             .order_by(Question.display_order.asc(), Question.id.asc())
         ):
             questions_by_version.setdefault(q.survey_version_id, []).append(q)
             question_by_id[q.id] = q
-
-    elector_serial_pairs = {
-        (elector.booth_id, elector.serial_number) for *_, elector in rows if elector is not None
-    }
-    duplicate_serial_pairs: set[tuple[UUID, int]] = set()
-    if elector_serial_pairs:
-        duplicate_serial_pairs = {
-            (booth_key, serial)
-            for booth_key, serial, _count in db.execute(
-                select(
-                    BoothElector.booth_id,
-                    BoothElector.serial_number,
-                    func.count(BoothElector.id),
-                )
-                .where(
-                    tuple_(BoothElector.booth_id, BoothElector.serial_number).in_(
-                        elector_serial_pairs
-                    )
-                )
-                .group_by(BoothElector.booth_id, BoothElector.serial_number)
-                .having(func.count(BoothElector.id) > 1)
-            )
-        }
-
-    # Reuse a column only when key and wording are the same across versions.
-    question_columns: list[tuple[str, str, str]] = []
-    seen_columns: set[tuple[str, str]] = set()
-    prompts_by_key: dict[str, set[str]] = {}
-    display_order_by_identity: dict[tuple[str, str], int] = {}
-    for question in question_by_id.values():
-        prompts_by_key.setdefault(question.question_key, set()).add(question.prompt_text)
-        identity = (question.question_key, question.prompt_text)
-        display_order_by_identity[identity] = min(
-            display_order_by_identity.get(identity, question.display_order), question.display_order
-        )
-    for _, _, _, _, _, sv, _, _ in rows:
-        for q in questions_by_version.get(sv.id, []):
-            identity = (q.question_key, q.prompt_text)
-            if identity not in seen_columns:
-                seen_columns.add(identity)
-                version_suffix = (
-                    f" [{sv.code} v{sv.version_number}]"
-                    if len(prompts_by_key[q.question_key]) > 1
-                    else ""
-                )
-                question_columns.append(
-                    (
-                        q.question_key,
-                        q.prompt_text + version_suffix,
-                        f"{q.question_key}|{q.prompt_text}",
-                    )
-                )
-    question_columns.sort(
-        key=lambda column: (
-            display_order_by_identity[(column[0], column[2].partition("|")[2])],
-            column[0],
-            column[1],
-        )
-    )
-
-    options_by_question: dict[UUID, dict[UUID, str]] = {}
-    if question_by_id:
-        for option in db.scalars(
-            select(QuestionOption).where(QuestionOption.question_id.in_(question_by_id))
-        ):
-            options_by_question.setdefault(option.question_id, {})[option.id] = option.option_label
 
     responses_by_visit: dict[UUID, list[SurveyResponse]] = {}
     response_ids: list[UUID] = []
@@ -294,20 +272,47 @@ def build_daily_survey_workbook(
         ):
             responses_by_visit.setdefault(response.visit_id, []).append(response)
             response_ids.append(response.id)
-    selected_by_response: dict[UUID, list[tuple[UUID, str]]] = {}
+
+    selected_by_response: dict[UUID, list[str]] = {}
     if response_ids:
         selection_stmt = (
-            select(
-                ResponseSelectedOption.response_id,
-                ResponseSelectedOption.option_id,
-                QuestionOption.option_label,
-            )
+            select(ResponseSelectedOption.response_id, QuestionOption.option_label)
             .join(QuestionOption, QuestionOption.id == ResponseSelectedOption.option_id)
             .where(ResponseSelectedOption.response_id.in_(response_ids))
             .order_by(QuestionOption.display_order.asc(), QuestionOption.option_label.asc())
         )
-        for response_id, option_id, label in db.execute(selection_stmt):
-            selected_by_response.setdefault(response_id, []).append((option_id, label))
+        for response_id, label in db.execute(selection_stmt):
+            selected_by_response.setdefault(response_id, []).append(label)
+
+    answers_by_participant: dict[tuple[UUID, UUID | None], dict[str, str]] = {}
+    response_audit_rows: list[dict[str, object]] = []
+    for visit_id, responses in responses_by_visit.items():
+        for response in responses:
+            question = question_by_id.get(response.question_id)
+            if question is None:
+                continue
+            selected = selected_by_response.get(response.id, [])
+            if selected:
+                value = "; ".join(selected)
+            elif response.text_value is not None:
+                value = response.text_value
+            elif response.numeric_value is not None:
+                value = str(response.numeric_value)
+            elif response.yes_no_value is not None:
+                value = "Yes" if response.yes_no_value else "No"
+            else:
+                value = ""
+            key = f"{question.question_key}|{question.prompt_text}"
+            answers_by_participant.setdefault((visit_id, response.elector_id), {})[key] = value
+            response_audit_rows.append(
+                {
+                    "visit_id": visit_id,
+                    "question_key": question.question_key,
+                    "prompt": question.prompt_text,
+                    "answer": value,
+                    "updated_at": response.updated_at,
+                }
+            )
 
     consent_by_assignment: dict[UUID, ConsentDisposition] = {}
     if assignment_ids:
@@ -318,10 +323,16 @@ def build_daily_survey_workbook(
         ):
             consent_by_assignment.setdefault(consent.assignment_id, consent)
 
-    identity_records: dict[UUID, dict[str, object]] = {}
-    visit_records: list[dict[str, object]] = []
-    response_detail_records: list[dict[str, object]] = []
-    voter_status_counts = {
+    family_by_visit: dict[UUID, list[VisitElector]] = {}
+    if visit_ids:
+        for member in db.scalars(
+            select(VisitElector)
+            .where(VisitElector.visit_id.in_(visit_ids), VisitElector.consent_granted.is_(True))
+            .order_by(VisitElector.is_primary.desc(), VisitElector.created_at.asc())
+        ):
+            family_by_visit.setdefault(member.visit_id, []).append(member)
+
+    identity_counts = {
         "matched": 0,
         "unmatched": 0,
         "ambiguous": 0,
@@ -330,100 +341,25 @@ def build_daily_survey_workbook(
     }
     consent_counts = {"eligible": 0, "ineligible": 0, "not_verified": 0}
     missing_voter = missing_consent = missing_answers = withheld_response_count = 0
+    seen_voters: set[tuple[UUID, UUID]] = set()
+    operational_rows: list[list[object]] = []
+    audit_rows: list[list[object]] = []
 
-    for visit, assignment, booth, _constituency, worker, survey_version, household, elector in rows:
+    for visit, assignment, booth, _constituency, worker, version, household, assigned_elector in rows:
         consent = consent_by_assignment.get(assignment.id)
-        voter_status, voter_category = _voter_record_status(
+        identity_status, identity_category = _voter_record_status(
             assignment,
-            elector,
+            assigned_elector,
             household,
             consent,
-            duplicate_serial=(
-                elector is not None
-                and (elector.booth_id, elector.serial_number) in duplicate_serial_pairs
-            ),
         )
-        consent_eligibility, consent_eligible = _consent_eligibility(assignment, household, consent)
-        identity_records.setdefault(
-            assignment.id,
-            {
-                "assignment": assignment,
-                "booth": booth,
-                "elector": elector,
-                "voter_status": voter_status,
-                "voter_category": voter_category,
-                "consent_eligibility": consent_eligibility,
-                "consent_eligible": consent_eligible,
-            },
-        )
-        answer_by_key: dict[str, object] = {}
-        seen_answers: set[UUID] = set()
-        for response in responses_by_visit.get(visit.id, []):
-            question = question_by_id.get(response.question_id)
-            if question is None:
-                continue
-            seen_answers.add(question.id)
-            selected = selected_by_response.get(response.id, [])
-            if selected:
-                answer: object = "; ".join(label for _, label in selected)
-            elif response.text_value is not None:
-                answer = response.text_value
-            elif response.numeric_value is not None:
-                answer = response.numeric_value
-            elif response.yes_no_value is not None:
-                answer = "Yes" if response.yes_no_value else "No"
-            else:
-                answer = ""
-            answer_exported = consent_eligible
-            if not answer_exported:
-                withheld_response_count += 1
-            question_key = f"{question.question_key}|{question.prompt_text}"
-            if answer_exported and answer != "":
-                answer_by_key[question_key] = safe_excel_cell(answer)
-            response_detail_records.append(
-                {
-                    "visit": visit,
-                    "assignment": assignment,
-                    "booth": booth,
-                    "worker": worker,
-                    "survey_version": survey_version,
-                    "question": question,
-                    "answer": safe_excel_cell(answer) if answer_exported else "",
-                    "selected_options": (
-                        "; ".join(label for _, label in selected) if answer_exported else ""
-                    ),
-                    "data_use_status": "INCLUDED — Granted consent"
-                    if answer_exported
-                    else "WITHHELD — Consent not verified or ineligible",
-                    "response": response,
-                }
-            )
+        consent_label, consent_ok = _consent_eligibility(assignment, household, consent)
+
+        if assigned_elector is None:
+            missing_voter += 1
         if consent is None:
             missing_consent += 1
-        if elector is None:
-            missing_voter += 1
-        if consent_eligible and len(seen_answers) < len(
-            questions_by_version.get(survey_version.id, [])
-        ):
-            missing_answers += 1
-        visit_records.append(
-            {
-                "visit": visit,
-                "assignment": assignment,
-                "booth": booth,
-                "worker": worker,
-                "survey_version": survey_version,
-                "consent": consent,
-                "consent_eligibility": consent_eligibility,
-                "consent_eligible": consent_eligible,
-                "answers": answer_by_key,
-                "voter_status": voter_status,
-            }
-        )
-
-    for identity in identity_records.values():
-        voter_status_counts[str(identity["voter_category"])] += 1
-        consent_label = str(identity["consent_eligibility"])
+        identity_counts[identity_category] += 1
         if consent_label.startswith("ELIGIBLE"):
             consent_counts["eligible"] += 1
         elif consent_label.startswith("INELIGIBLE"):
@@ -431,441 +367,238 @@ def build_daily_survey_workbook(
         else:
             consent_counts["not_verified"] += 1
 
+        audit_rows.append(
+            [
+                _visit_reference(visit.id),
+                booth.code,
+                consent_label,
+                visit.status,
+                _fmt_ist(visit.started_at),
+                _fmt_ist(visit.submitted_at),
+                f"{version.code} v{version.version_number}",
+                worker.display_name,
+            ]
+        )
+
+        if not consent_ok:
+            withheld_response_count += len(responses_by_visit.get(visit.id, []))
+            continue
+
+        participants: list[tuple[BoothElector, str, str, bool]] = []
+        if visit.is_family_survey:
+            for member in family_by_visit.get(visit.id, []):
+                participant = db.get(BoothElector, member.elector_id)
+                if participant is None:
+                    continue
+                participants.append(
+                    (
+                        participant,
+                        _colour_label(member.colour_grade),
+                        member.personal_issue or "",
+                        member.is_primary,
+                    )
+                )
+        elif assigned_elector is not None:
+            participants.append((assigned_elector, "Not Recorded", "", True))
+
+        for participant, member_colour, personal_issue, is_primary in participants:
+            dedupe_key = (visit.id, participant.id)
+            if dedupe_key in seen_voters:
+                continue
+            seen_voters.add(dedupe_key)
+
+            own_booth = db.get(Booth, participant.booth_id)
+            if own_booth is None:
+                continue
+            answers = answers_by_participant.get((visit.id, participant.id), {})
+            shared_answers = answers_by_participant.get((visit.id, None), {})
+            first_priority = _find_answer_by_key(answers, "first_priority_issue")
+            issue_answer = _find_answer_by_key(answers, "major_community_issues")
+
+            if is_primary:
+                first_priority = first_priority or _find_answer_by_key(shared_answers, "first_priority_issue")
+                issue_answer = issue_answer or _find_answer_by_key(shared_answers, "major_community_issues")
+
+            issue = personal_issue or issue_answer
+            if is_primary and not issue:
+                issue = _format_shared_issue(visit.shared_booth_issues_json)
+
+            colour = member_colour
+            if not visit.is_family_survey:
+                colour = _colour_label(
+                    _find_answer_by_key(answers, "voter_classification")
+                    or _find_answer_by_key(shared_answers, "voter_classification")
+                )
+
+            if participant.serial_number <= 0:
+                verified_label = "Serial requires review"
+            elif participant.booth_id == assignment.booth_id:
+                verified_label = "Verified voter link" if identity_category == "matched" else identity_status
+            else:
+                verified_label = "Consented family member — own booth retained"
+
+            operational_rows.append(
+                [
+                    safe_excel_cell(own_booth.code),
+                    safe_excel_cell(participant.serial_number),
+                    safe_excel_cell(participant.full_name),
+                    safe_excel_cell(colour),
+                    safe_excel_cell(first_priority or "Not Recorded"),
+                    safe_excel_cell(issue or "Not Recorded"),
+                    safe_excel_cell(_fmt_ist(visit.submitted_at)),
+                    safe_excel_cell(worker.display_name),
+                    safe_excel_cell(verified_label),
+                ]
+            )
+
+            participant_answers = dict(answers)
+            if is_primary:
+                participant_answers.update(shared_answers)
+            if len(participant_answers) < len(questions_by_version.get(version.id, [])):
+                missing_answers += 1
+
     wb = Workbook()
     master = wb.active
-    master.title = "Master Survey Responses"
-    master_headers = (
-        ["Anonymous Visit Reference", "Consent Eligibility", "Booth Number"]
-        + [label for _, label, _ in question_columns]
-        + [
+    master.title = "Daily Voter Register"
+    _style_header(
+        master,
+        [
+            "Booth",
+            "Serial Number",
+            "Name of Voter",
+            "Color",
+            "First Priority",
+            "Issue They Face",
+            "Submitted At (IST)",
+            "Surveyor",
+            "Identity Verification",
+        ],
+    )
+    for row in operational_rows:
+        master.append(row)
+    _finish_sheet(master, table_name="DailyVoterRegister")
+    for color, fill in (("Green", "D9EAD3"), ("Yellow", "FFF2CC"), ("Red", "F4CCCC")):
+        if master.max_row > 1:
+            master.conditional_formatting.add(
+                f"D2:D{master.max_row}",
+                FormulaRule(formula=[f'D2="{color}"'], fill=PatternFill("solid", fgColor=fill)),
+            )
+
+    audit = wb.create_sheet("Visit Audit")
+    _style_header(
+        audit,
+        [
+            "Visit Reference",
+            "Booth Number",
+            "Consent Eligibility",
             "Survey Status",
             "Survey Started At (IST)",
             "Survey Submitted At (IST)",
             "Questionnaire Version",
             "Surveyor",
-        ]
-    )
-    _style_header(master, master_headers)
-    for record in visit_records:
-        visit = record["visit"]
-        survey_version = record["survey_version"]
-        values: list[object] = [
-            _visit_reference(visit.id),
-            record["consent_eligibility"],
-            record["booth"].code,
-        ]
-        answer_values = record["answers"]
-        values.extend(answer_values.get(key, "") for _, _, key in question_columns)
-        values.extend(
-            [
-                visit.status,
-                _fmt_ist(visit.started_at),
-                _fmt_ist(visit.submitted_at),
-                f"{survey_version.code} v{survey_version.version_number}",
-                record["worker"].display_name,
-            ]
-        )
-        master.append([safe_excel_cell(value) for value in values])
-    _finish_sheet(master, table_name="MasterSurveyResponses")
-    if master.max_row > 1:
-        consent_column = get_column_letter(2)
-        for formula, color in (
-            (f'LEFT({consent_column}2,8)="ELIGIBLE"', "E2F0D9"),
-            (f'LEFT({consent_column}2,10)="INELIGIBLE"', "F4CCCC"),
-            (f'LEFT({consent_column}2,12)="NOT VERIFIED"', "FFF2CC"),
-        ):
-            master.conditional_formatting.add(
-                f"{consent_column}2:{consent_column}{master.max_row}",
-                FormulaRule(formula=[formula], fill=PatternFill("solid", fgColor=color)),
-            )
-        status_col = get_column_letter(len(master_headers) - 4)
-        master.conditional_formatting.add(
-            f"{status_col}2:{status_col}{master.max_row}",
-            FormulaRule(
-                formula=[f'{status_col}2="draft"'], fill=PatternFill("solid", fgColor="FCE4D6")
-            ),
-        )
-        master.conditional_formatting.add(
-            f"{status_col}2:{status_col}{master.max_row}",
-            FormulaRule(
-                formula=[f'{status_col}2="submitted"'], fill=PatternFill("solid", fgColor="E2F0D9")
-            ),
-        )
-
-    elector_validation = wb.create_sheet("Elector Validation")
-    _style_header(
-        elector_validation,
-        [
-            "Voter Name",
-            "Voter Record Status",
-            "Consent Eligibility",
-            "Data Quality Reason",
-            "Booth Number",
-            "Electoral Serial Number",
-            "Elector ID",
-            "Elector Booth ID",
-            "Assignment Booth ID",
         ],
     )
-    for identity in identity_records.values():
-        assignment = identity["assignment"]
-        booth = identity["booth"]
-        elector = identity["elector"]
-        voter_status = str(identity["voter_status"])
-        elector_validation.append(
-            [
-                safe_excel_cell(elector.full_name if elector else ""),
-                safe_excel_cell(voter_status),
-                safe_excel_cell(identity["consent_eligibility"]),
-                safe_excel_cell(voter_status.partition(" — ")[2]),
-                safe_excel_cell(booth.code),
-                safe_excel_cell(elector.serial_number if elector else ""),
-                safe_excel_cell(str(elector.id) if elector else ""),
-                safe_excel_cell(str(elector.booth_id) if elector else ""),
-                safe_excel_cell(str(assignment.booth_id)),
-            ]
-        )
-    _finish_sheet(elector_validation, table_name="ElectorValidation")
-    if elector_validation.max_row > 1:
-        for color, fill in (
-            ("GREEN", "E2F0D9"),
-            ("YELLOW", "FFF2CC"),
-            ("RED", "F4CCCC"),
-            ("GREY", "D9E1F2"),
-        ):
-            elector_validation.conditional_formatting.add(
-                f"B2:B{elector_validation.max_row}",
-                FormulaRule(
-                    formula=[f'LEFT(B2,{len(color)})="{color}"'],
-                    fill=PatternFill("solid", fgColor=fill),
-                ),
-            )
-        for formula, color in (
-            ('LEFT(C2,8)="ELIGIBLE"', "E2F0D9"),
-            ('LEFT(C2,10)="INELIGIBLE"', "F4CCCC"),
-            ('LEFT(C2,12)="NOT VERIFIED"', "FFF2CC"),
-        ):
-            elector_validation.conditional_formatting.add(
-                f"C2:C{elector_validation.max_row}",
-                FormulaRule(formula=[formula], fill=PatternFill("solid", fgColor=color)),
-            )
-
-    metadata = wb.create_sheet("Visit Metadata")
-    _style_header(
-        metadata,
-        [
-            "Anonymous Visit Reference",
-            "Booth Number",
-            "Consent Eligibility",
-            "Surveyor",
-            "Questionnaire Version",
-            "Visit Number",
-            "Consent Timestamp (IST)",
-            "Status",
-            "Started At (IST)",
-            "Last Saved At (IST)",
-            "Submitted At (IST)",
-        ],
-    )
-    for record in visit_records:
-        visit = record["visit"]
-        consent = record["consent"]
-        booth = record["booth"]
-        worker = record["worker"]
-        survey_version = record["survey_version"]
-        metadata.append(
-            [
-                safe_excel_cell(value)
-                for value in [
-                    _visit_reference(visit.id),
-                    booth.code,
-                    record["consent_eligibility"],
-                    worker.display_name,
-                    f"{survey_version.code} v{survey_version.version_number}",
-                    visit.visit_number,
-                    _fmt_ist(consent.recorded_at) if consent else _fmt_ist(visit.consented_at),
-                    visit.status,
-                    _fmt_ist(visit.started_at),
-                    _fmt_ist(visit.last_saved_at),
-                    _fmt_ist(visit.submitted_at),
-                ]
-            ]
-        )
-    _finish_sheet(metadata, table_name="VisitMetadata")
+    for row in audit_rows:
+        audit.append(row)
+    _finish_sheet(audit, table_name="VisitAudit")
 
     detail = wb.create_sheet("Response Detail")
     _style_header(
         detail,
-        [
-            "Anonymous Visit Reference",
-            "Booth Number",
-            "Question Key",
-            "Question",
-            "Answer",
-            "Selected Options",
-            "Questionnaire Version",
-            "Timestamp (IST)",
-            "Data Use Status",
-        ],
+        ["Visit Reference", "Question Key", "Question", "Answer", "Timestamp (IST)", "Data Use Status"],
     )
-    for response_record in response_detail_records:
-        visit = response_record["visit"]
-        survey_version = response_record["survey_version"]
-        question = response_record["question"]
-        response = response_record["response"]
-        booth = response_record["booth"]
+    visit_lookup = {visit.id: (visit, booth) for visit, _, booth, *_ in rows}
+    for item in response_audit_rows:
+        visit = visit_lookup.get(item["visit_id"])
+        if visit is None:
+            continue
+        visit_record, _ = visit
+        consent = consent_by_assignment.get(visit_record.assignment_id)
+        consent_ok = consent is not None and consent.outcome == "granted"
         detail.append(
             [
-                safe_excel_cell(value)
-                for value in [
-                    _visit_reference(visit.id),
-                    booth.code,
-                    question.question_key,
-                    question.prompt_text,
-                    response_record["answer"],
-                    response_record["selected_options"],
-                    f"{survey_version.code} v{survey_version.version_number}",
-                    _fmt_ist(response.updated_at),
-                    response_record["data_use_status"],
-                ]
+                _visit_reference(item["visit_id"]),
+                item["question_key"],
+                item["prompt"],
+                safe_excel_cell(item["answer"]) if consent_ok else "",
+                _fmt_ist(item["updated_at"]),
+                "INCLUDED — Granted consent" if consent_ok else "WITHHELD — Consent not verified",
             ]
         )
     _finish_sheet(detail, table_name="ResponseDetail")
 
     quality = wb.create_sheet("Data Quality")
     _style_header(quality, ["Check", "Count", "Notes"])
-    submitted = sum(v.status == "submitted" for v, *_ in rows)
-    quality_rows = [
-        ("Total visits", len(rows), "Visits included under the applied filters."),
-        ("Submitted visits", submitted, "Status is submitted."),
-        ("Draft visits", len(rows) - submitted, "Status is draft."),
+    submitted = sum(visit.status == "submitted" for visit, *_ in rows)
+    for row in [
+        ("Total visits", len(rows), "Visits matched under the export filters."),
+        ("Submitted visits", submitted, "Submitted status only."),
+        ("Draft visits", len(rows) - submitted, "Draft status only."),
         (
-            "Visits missing voter links",
+            "Visits missing voter link",
             missing_voter,
-            "No elector resolved through assignment.elector_id.",
+            "No primary elector link on the assignment; family participants are checked separately.",
         ),
         (
-            "Visits missing or lacking granted consent",
+            "Visits missing consent",
             missing_consent,
-            "Consent disposition absent or not granted.",
+            "Answer content is excluded unless consent is explicitly granted.",
+        ),
+        ("Consent eligible", consent_counts["eligible"], "Persisted grant and eligible workflow state."),
+        ("Consent ineligible", consent_counts["ineligible"], "Explicit decline or workflow-ineligible state."),
+        ("Consent not verified", consent_counts["not_verified"], "No persisted grant."),
+        (
+            "Voter-linked rows exported",
+            len(operational_rows),
+            "One row per consented voter participant.",
         ),
         (
-            "Visits with unanswered questions",
+            "Rows with unanswered prompts",
             missing_answers,
-            "At least one questionnaire question has no response.",
-        ),
-        (
-            "Responses with unknown question",
-            sum(
-                1
-                for rs in responses_by_visit.values()
-                for r in rs
-                if r.question_id not in question_by_id
-            ),
-            "Response question is not in the loaded questionnaire versions.",
-        ),
-        (
-            "Selected options with unknown question option",
-            sum(
-                1
-                for sels in selected_by_response.values()
-                for option_id, _ in sels
-                if not any(option_id in values for values in options_by_question.values())
-            ),
-            "Unresolved options are excluded from answer labels.",
-        ),
-    ]
-    for row in quality_rows:
-        quality.append([safe_excel_cell(x) for x in row])
-    _finish_sheet(quality)
-
-    data_quality_summary = wb.create_sheet("Data Quality Summary")
-    _style_header(data_quality_summary, ["Validation / Consent State", "Count", "Rule"])
-    status_summary_rows = [
-        (
-            "Matched",
-            voter_status_counts["matched"],
-            "GREEN: exact elector ID; assignment, elector, household booth, and booth-scoped serial are consistent. This is identity only.",
-        ),
-        (
-            "Unmatched",
-            voter_status_counts["unmatched"],
-            "YELLOW: assignment has no elector_id; identity is not inferred from names.",
-        ),
-        (
-            "Ambiguous",
-            voter_status_counts["ambiguous"],
-            "YELLOW: linked record has a booth, serial, or identity inconsistency.",
-        ),
-        (
-            "Workflow-ineligible identity records",
-            voter_status_counts["workflow_ineligible"],
-            "RED: assignment or household is in a persisted ineligible workflow state.",
-        ),
-        (
-            "Source unavailable",
-            voter_status_counts["source_unavailable"],
-            "GREY: assignment references an elector ID whose source row is unavailable.",
-        ),
-        (
-            "Consent eligible",
-            consent_counts["eligible"],
-            "Explicit granted disposition and an eligible assignment/household state.",
-        ),
-        (
-            "Consent-ineligible",
-            consent_counts["ineligible"],
-            "Explicitly declined disposition or an ineligible assignment/household state.",
-        ),
-        (
-            "Consent not verified",
-            consent_counts["not_verified"],
-            "Missing or unrecognized disposition; related response values are withheld.",
+            "Truly missing values are Not Recorded; no answers are fabricated.",
         ),
         (
             "Response rows withheld",
             withheld_response_count,
-            "Original responses remain stored; answer text/options are omitted without verified eligibility.",
+            "Questionnaire response content excluded when consent is not verified.",
         ),
-    ]
-    for row in status_summary_rows:
-        data_quality_summary.append([safe_excel_cell(value) for value in row])
-    data_quality_summary.append(
-        ["Total visits", len(rows), "All visits selected by export filters."]
-    )
-    _finish_sheet(data_quality_summary)
+    ]:
+        quality.append([safe_excel_cell(value) for value in row])
+    _finish_sheet(quality)
 
-    summary = wb.create_sheet("Executive Summary")
+    summary = wb.create_sheet("Export Summary")
     _style_header(summary, ["Metric", "Value"])
-    summary_rows = [
+    for label, value in [
         ("Export generated (IST)", _fmt_ist(datetime.now(UTC))),
+        ("Timezone", "Asia/Kolkata"),
         ("Environment", environment_name),
         ("Period start", period_start.isoformat() if period_start else "All"),
         ("Period end", period_end.isoformat() if period_end else "All"),
         ("Status filter", status or "all"),
-        ("Visits", len(rows)),
+        ("Total visits", len(rows)),
         ("Submitted", submitted),
         ("Draft", len(rows) - submitted),
-    ]
-    for row in summary_rows:
-        summary.append([safe_excel_cell(x) for x in row])
+        ("Voter-linked rows", len(operational_rows)),
+    ]:
+        summary.append([safe_excel_cell(label), safe_excel_cell(value)])
     _finish_sheet(summary)
 
-    survey_summary = wb.create_sheet("Survey Summary")
-    _style_header(survey_summary, ["Metric", "Value"])
-    for label, value in [
-        ("Export Timestamp (IST)", _fmt_ist(datetime.now(UTC))),
-        ("Timezone", "Asia/Kolkata (IST)"),
-        ("Environment", environment_name),
-        ("Total Visits", len(rows)),
-        ("Submitted Visits", submitted),
-        ("Draft Visits", len(rows) - submitted),
-        ("Distinct Surveyors", len({worker.id for _, _, _, _, worker, *_ in rows})),
-        ("Distinct Booths", len({booth.id for _, _, booth, *_ in rows})),
-    ]:
-        survey_summary.append([safe_excel_cell(label), safe_excel_cell(value)])
-    _finish_sheet(survey_summary)
-
-    exceptions = wb.create_sheet("Voter Lookup Exceptions")
-    _style_header(
-        exceptions,
-        [
-            "Voter Name",
-            "Booth Number",
-            "Voter Record Status",
-            "Consent Eligibility",
-            "Data Quality Reason",
-        ],
-    )
-    for identity in identity_records.values():
-        if identity["voter_category"] != "matched":
-            elector = identity["elector"]
-            booth = identity["booth"]
-            voter_status = str(identity["voter_status"])
-            exceptions.append(
-                [
-                    safe_excel_cell(elector.full_name if elector else ""),
-                    safe_excel_cell(booth.code),
-                    safe_excel_cell(voter_status),
-                    safe_excel_cell(identity["consent_eligibility"]),
-                    safe_excel_cell(voter_status.partition(" — ")[2]),
-                ]
-            )
-    _finish_sheet(exceptions)
-
-    diary = wb.create_sheet("Diary Backfill Template")
-    _style_header(
-        diary,
-        [
-            "Survey Date (IST)",
-            "Booth Number",
-            "Surveyor Name",
-            "Respondent Name (As Written in Diary)",
-            "Locality / House No.",
-            "Manual Verification Status",
-            "Diary Reference / Page",
-            "Notes",
-        ],
-    )
-    _finish_sheet(diary)
-
-    dictionary = wb.create_sheet("Data Dictionary")
-    _style_header(dictionary, ["Field / Sheet", "Description", "Values / Format"])
-    for row in [
-        (
-            "Voter Name",
-            "Electoral-roll name in the separate Elector Validation worksheet.",
-            "Never placed beside survey answers.",
-        ),
-        (
-            "Voter Record Status",
-            "Exact-ID, booth, serial, and persisted workflow validation.",
-            "Identity status only; consent eligibility is separately reported.",
-        ),
-        (
-            "Consent Eligibility",
-            "Separate persisted data-use decision for answers.",
-            "Only explicit granted consent permits answer export.",
-        ),
-        (
-            "Anonymous Visit Reference",
-            "Stable pseudonymous visit token in response worksheets.",
-            "No elector or assignment UUID is exported with answers.",
-        ),
-        (
-            "Question columns",
-            "Dynamic union of questions for exported questionnaire versions.",
-            "Display order; version-qualified when wording differs.",
-        ),
-        ("Survey Status", "Visit lifecycle status.", "draft | submitted"),
-        (
-            "Data Quality",
-            "Counts of visits and relationship/answer gaps.",
-            "Diagnostic; names are not included.",
-        ),
-        (
-            "Data Quality Summary",
-            "Separate identity counts, consent counts, and withheld response counts.",
-            "Contains no respondent names or survey answers.",
-        ),
-    ]:
-        dictionary.append([safe_excel_cell(value) for value in row])
-    _finish_sheet(dictionary)
-
-    buf = BytesIO()
-    wb.save(buf)
-    return buf.getvalue(), {
+    buffer = BytesIO()
+    wb.save(buffer)
+    return buffer.getvalue(), {
         "total_visits": len(rows),
         "submitted_visits": submitted,
         "draft_visits": len(rows) - submitted,
         "missing_voter_links": missing_voter,
-        "matched_voter_links": voter_status_counts["matched"],
-        "unmatched_voter_links": voter_status_counts["unmatched"],
-        "ambiguous_voter_links": voter_status_counts["ambiguous"],
-        "workflow_ineligible": voter_status_counts["workflow_ineligible"],
+        "matched_voter_links": identity_counts["matched"],
+        "unmatched_voter_links": identity_counts["unmatched"],
+        "ambiguous_voter_links": identity_counts["ambiguous"],
+        "workflow_ineligible": identity_counts["workflow_ineligible"],
+        "source_unavailable": identity_counts["source_unavailable"],
         "consent_eligible": consent_counts["eligible"],
         "consent_ineligible": consent_counts["ineligible"],
         "consent_not_verified": consent_counts["not_verified"],
         "responses_withheld": withheld_response_count,
-        "source_unavailable": voter_status_counts["source_unavailable"],
+        "voter_linked_rows_exported": len(operational_rows),
+        "visits_with_unanswered_prompts": missing_answers,
     }

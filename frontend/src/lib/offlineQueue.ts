@@ -2,6 +2,7 @@ import type {
   AnswerPayload,
   FamilyFeedback,
   FamilyMemberInput,
+  FamilyAnswerInput,
   SharedBoothIssues,
 } from '../types';
 
@@ -25,6 +26,7 @@ export interface PendingFamilySubmission {
   versionLock: number;
   idempotencyKey: string;
   members: FamilyMemberInput[];
+  answers: FamilyAnswerInput[];
   sharedBoothIssues: SharedBoothIssues;
   familyFeedback: FamilyFeedback;
   submit: boolean;
