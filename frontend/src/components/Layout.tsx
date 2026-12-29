@@ -80,13 +80,15 @@ function getNavItems(roles: RoleCode[]): NavItem[] {
       isGappa: true,
     });
   }
-  if (isAdmin) {
+  if (isAdmin || isResearcher) {
     items.push({
       to: '/geospatial',
       labelKey: 'nav.geospatial',
       groupKey: 'shell.groupExplore',
       icon: MapPin,
     });
+  }
+  if (isAdmin) {
     items.push({
       to: '/booths',
       labelKey: 'nav.boothRegistry',
