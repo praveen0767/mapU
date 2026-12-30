@@ -1158,7 +1158,7 @@ def _count_consent_excluded(
         ae_start_stmt = ae_start_stmt.where(AuditEvent.actor_user_id == field_worker_id)
     if start_utc is not None and end_utc is not None:
         ae_start_stmt = ae_start_stmt.where(
-            AuditEvent.created_at >= start_utc, AuditEvent.created_at < end_utc
+            AuditEvent.occurred_at >= start_utc, AuditEvent.occurred_at < end_utc
         )
     ae_start_declined = int(db.scalar(ae_start_stmt) or 0)
 

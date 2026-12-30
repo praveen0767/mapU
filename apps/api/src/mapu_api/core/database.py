@@ -23,10 +23,10 @@ def create_database_engine(url: str | None) -> Engine | None:
     return create_engine(
         url,
         pool_pre_ping=True,
-        pool_size=10,
-        max_overflow=10,
+        pool_size=4,
+        max_overflow=4,
         pool_timeout=15,
-        pool_recycle=1800,
+        pool_recycle=600,
         connect_args=connect_args,
     )
 

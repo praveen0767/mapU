@@ -396,8 +396,13 @@ def test_consent_excluded_counts_scope_and_fully_consented_zero(
         ),
     )
 
+    from zoneinfo import ZoneInfo
+
     r37 = query_family_survey_report(
-        db_session, authorized_booth_ids={booth_37.id}, status="submitted"
+        db_session,
+        authorized_booth_ids={booth_37.id},
+        survey_date=datetime.now(ZoneInfo("Asia/Kolkata")).date(),
+        status="submitted",
     )
     assert r37.total_rows == 1  # Only consented primary exported
     assert r37.data_quality.consent_excluded_records == 3  # 1 declined start + 2 declined members
