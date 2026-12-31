@@ -434,13 +434,6 @@ def update_phase_schedule(
         target_type="survey_phase",
         target_id=phase.id,
         outcome="success",
-        metadata={
-            "planned_start_date": planned_start_date.isoformat() if planned_start_date else None,
-            "target_completion_date": (
-                target_completion_date.isoformat() if target_completion_date else None
-            ),
-            "reason": reason.strip() if reason else None,
-        },
         request_id=request_id,
     )
     db.commit()

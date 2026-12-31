@@ -278,7 +278,7 @@ def test_phase_lifecycle_scope_and_cross_booth_credit(db_session: Session):
 
 
 def test_update_phase_schedule_extend_and_validation(db_session: Session):
-    const, booths, admin, worker = _seed_phase_env(db_session)
+    admin, worker, _auth, const, booths, _electors = _seed_phase_env(db_session)
     phase = create_phase(
         db_session,
         actor_user_id=admin.id,

@@ -757,11 +757,11 @@ def save_family_members_and_survey(
         for i, m in enumerate(payload.members)
         if i == primary_idx or m.consent_granted is True
     ]
-    declined_member_count = sum(
-        1
+    declined_member_ids = [
+        m.elector_id
         for i, m in enumerate(payload.members)
         if i != primary_idx and m.consent_granted is not True
-    )
+    ]
     consenting_ids = {m.elector_id for _, m in consenting_members}
 
     for ans in payload.answers:
@@ -928,13 +928,22 @@ def save_family_members_and_survey(
             outcome="success",
             request_id=request_id,
         )
-        for _ in range(declined_member_count):
+        for declined_eid in declined_member_ids:
             record_audit_event(
                 db,
                 actor_user_id=field_worker_id,
                 action="family_member.consent_declined",
                 target_type="visit",
                 target_id=visit.id,
+                outcome="declined",
+                request_id=request_id,
+            )
+            record_audit_event(
+                db,
+                actor_user_id=field_worker_id,
+                action="elector.consent_declined",
+                target_type="booth_elector",
+                target_id=declined_eid,
                 outcome="declined",
                 request_id=request_id,
             )
@@ -1749,6 +1758,17 @@ def query_family_survey_report(
                         )
                     )
                 )
+                house_excluded |= {
+                    eid
+                    for eid in db.scalars(
+                        select(AuditEvent.target_id).where(
+                            AuditEvent.action == "elector.consent_declined",
+                            AuditEvent.target_type == "booth_elector",
+                            AuditEvent.target_id.in_(house_cand_ids),
+                        )
+                    )
+                    if eid is not None
+                }
 
             for src_id, (_src_ts, src_row, _src_audit) in ordered_house_sources:
                 src_norm_house = _exact_house_key(src_row.house_no)
