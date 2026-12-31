@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  Calendar,
   CheckCircle2,
   Layers,
   PauseCircle,
@@ -69,6 +70,8 @@ export function AssignmentPlannerPage() {
   const [selectedBoothIds, setSelectedBoothIds] = useState<string[]>([]);
   const [selectedWorkerIds, setSelectedWorkerIds] = useState<string[]>([]);
   const [addSurveyorIds, setAddSurveyorIds] = useState<string[]>([]);
+  const [editStartDate, setEditStartDate] = useState('');
+  const [editTargetDate, setEditTargetDate] = useState('');
 
   const loadWorkers = useCallback(async () => {
     setWorkersLoading(true);
@@ -115,12 +118,18 @@ export function AssignmentPlannerPage() {
     void loadWorkers();
   }, [loadData, loadWorkers]);
 
+  const syncSelectedPhase = (detail: SurveyPhaseDetail) => {
+    setSelectedPhase(detail);
+    setEditStartDate(detail.planned_start_date ?? '');
+    setEditTargetDate(detail.target_completion_date ?? '');
+  };
+
   const openPhase = async (phaseId: string) => {
     setBusy(true);
     setError(null);
     try {
       const detail = await apiRequest<SurveyPhaseDetail>(`/phases/${phaseId}`);
-      setSelectedPhase(detail);
+      syncSelectedPhase(detail);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to load phase detail.');
     } finally {
@@ -176,7 +185,7 @@ export function AssignmentPlannerPage() {
         method: 'POST',
         body: JSON.stringify({}),
       });
-      setSelectedPhase(updated);
+      syncSelectedPhase(updated);
       setNotice(`Phase ${updated.code} is now ${updated.status}.`);
       await loadData();
     } catch (err) {
@@ -234,12 +243,38 @@ export function AssignmentPlannerPage() {
         method: 'POST',
         body: JSON.stringify({ field_worker_ids: addSurveyorIds }),
       });
-      setSelectedPhase(updated);
+      syncSelectedPhase(updated);
       setAddSurveyorIds([]);
       setNotice('Surveyors added to phase.');
       await loadData();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to add surveyors to phase.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleUpdateSchedule = async (phaseId: string) => {
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const updated = await apiRequest<SurveyPhaseDetail>(`/phases/${phaseId}/schedule`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          planned_start_date: editStartDate || null,
+          target_completion_date: editTargetDate || null,
+        }),
+      });
+      syncSelectedPhase(updated);
+      setNotice(
+        `Updated timeline for ${updated.code}${
+          updated.target_completion_date ? ` (target: ${updated.target_completion_date})` : ''
+        }.`
+      );
+      await loadData();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to update phase timeline.');
     } finally {
       setBusy(false);
     }
@@ -555,6 +590,59 @@ export function AssignmentPlannerPage() {
           }
         >
           <div className="space-y-4">
+            <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 space-y-2.5">
+              <div className="text-xs font-semibold text-slate-700 flex items-center gap-2">
+                <Calendar className="w-4 h-4" />
+                <span>Phase Timeline</span>
+              </div>
+              {selectedPhase.status !== 'completed' && selectedPhase.status !== 'cancelled' ? (
+                <div className="flex flex-wrap items-end gap-3">
+                  <div>
+                    <label
+                      htmlFor="phase-edit-start-date"
+                      className="block text-[11px] font-medium text-slate-600 mb-1"
+                    >
+                      Planned Start Date
+                    </label>
+                    <input
+                      id="phase-edit-start-date"
+                      type="date"
+                      value={editStartDate}
+                      onChange={(e) => setEditStartDate(e.target.value)}
+                      className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="phase-edit-target-date"
+                      className="block text-[11px] font-medium text-slate-600 mb-1"
+                    >
+                      Target Completion Date
+                    </label>
+                    <input
+                      id="phase-edit-target-date"
+                      type="date"
+                      value={editTargetDate}
+                      onChange={(e) => setEditTargetDate(e.target.value)}
+                      className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                    />
+                  </div>
+                  <Button
+                    variant="secondary"
+                    disabled={busy}
+                    onClick={() => void handleUpdateSchedule(selectedPhase.id)}
+                  >
+                    Extend / Update Dates
+                  </Button>
+                </div>
+              ) : (
+                <div className="text-xs text-slate-600">
+                  {selectedPhase.planned_start_date || 'Unset'} →{' '}
+                  {selectedPhase.target_completion_date || 'Unset'}
+                </div>
+              )}
+            </div>
+
             <div className="space-y-2">
               <div className="text-xs font-semibold text-slate-700 flex items-center gap-2">
                 <Users className="w-4 h-4" />

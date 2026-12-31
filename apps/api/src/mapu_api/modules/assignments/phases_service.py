@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from uuid import UUID
 
 from sqlalchemy import func, select
@@ -388,6 +388,59 @@ def transition_phase_status(
         target_type="survey_phase",
         target_id=phase.id,
         outcome="success",
+        request_id=request_id,
+    )
+    db.commit()
+    db.refresh(phase)
+    return _build_phase_detail(db, phase)
+
+
+def update_phase_schedule(
+    db: Session,
+    *,
+    actor_user_id: UUID,
+    phase_id: UUID,
+    planned_start_date: date | None = None,
+    target_completion_date: date | None = None,
+    reason: str | None = None,
+    request_id: str | None = None,
+) -> SurveyPhaseDetailOut:
+    phase = db.get(SurveyPhase, phase_id)
+    if phase is None:
+        raise AppError(404, "PHASE_NOT_FOUND", "Survey phase not found.")
+    _assert_phase_mutable(phase)
+
+    if (
+        planned_start_date is not None
+        and target_completion_date is not None
+        and target_completion_date < planned_start_date
+    ):
+        raise AppError(
+            422,
+            "INVALID_DATE_RANGE",
+            "Target completion date cannot be earlier than planned start date.",
+        )
+
+    now = datetime.now(UTC)
+    phase.planned_start_date = planned_start_date
+    phase.target_completion_date = target_completion_date
+    phase.updated_by = actor_user_id
+    phase.updated_at = now
+
+    record_audit_event(
+        db,
+        actor_user_id=actor_user_id,
+        action="phase.schedule_updated",
+        target_type="survey_phase",
+        target_id=phase.id,
+        outcome="success",
+        metadata={
+            "planned_start_date": planned_start_date.isoformat() if planned_start_date else None,
+            "target_completion_date": (
+                target_completion_date.isoformat() if target_completion_date else None
+            ),
+            "reason": reason.strip() if reason else None,
+        },
         request_id=request_id,
     )
     db.commit()

@@ -30,6 +30,7 @@ from mapu_api.modules.assignments.phases_schemas import (
     SurveyPhaseBoothsAddRequest,
     SurveyPhaseCreateRequest,
     SurveyPhaseDetailOut,
+    SurveyPhaseScheduleUpdateRequest,
     SurveyPhaseSummaryOut,
     SurveyPhaseSurveyorsAddRequest,
 )
@@ -45,6 +46,7 @@ from mapu_api.modules.assignments.phases_service import (
     remove_phase_booth,
     remove_phase_surveyor,
     transition_phase_status,
+    update_phase_schedule,
 )
 from mapu_api.modules.assignments.planner_schemas import (
     DailyAssignmentCreateRequest,
@@ -844,6 +846,25 @@ def cancel_survey_phase(
         actor_user_id=auth.user.id,
         phase_id=phase_id,
         target_status="cancelled",
+        reason=payload.reason,
+        request_id=get_request_id(request),
+    )
+
+
+@router.patch("/phases/{phase_id}/schedule", response_model=SurveyPhaseDetailOut)
+def update_survey_phase_schedule(
+    phase_id: UUID,
+    payload: SurveyPhaseScheduleUpdateRequest,
+    request: Request,
+    auth: AuthContext = Depends(require_permission(PERM_ASSIGNMENTS_MANAGE)),
+    db: Session = Depends(get_db),
+) -> SurveyPhaseDetailOut:
+    return update_phase_schedule(
+        db,
+        actor_user_id=auth.user.id,
+        phase_id=phase_id,
+        planned_start_date=payload.planned_start_date,
+        target_completion_date=payload.target_completion_date,
         reason=payload.reason,
         request_id=get_request_id(request),
     )

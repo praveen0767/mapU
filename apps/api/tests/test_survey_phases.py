@@ -25,6 +25,7 @@ from mapu_api.modules.assignments.phases_service import (
     remove_phase_booth,
     remove_phase_surveyor,
     transition_phase_status,
+    update_phase_schedule,
 )
 from mapu_api.modules.consent.models import ConsentVersion
 from mapu_api.modules.identity.dependencies import AuthContext
@@ -272,6 +273,66 @@ def test_phase_lifecycle_scope_and_cross_booth_credit(db_session: Session):
     with pytest.raises(AppError) as exc_locked:
         add_phase_booths(
             db_session, actor_user_id=admin.id, phase_id=phase.id, booth_ids=[booths[42].id]
+        )
+    assert exc_locked.value.code == "PHASE_LOCKED"
+
+
+def test_update_phase_schedule_extend_and_validation(db_session: Session):
+    const, booths, admin, worker = _seed_phase_env(db_session)
+    phase = create_phase(
+        db_session,
+        actor_user_id=admin.id,
+        payload=SurveyPhaseCreateRequest(
+            code="PHASE-EXT-1",
+            name="Extendable Phase",
+            constituency_id=const.id,
+            planned_start_date=date(2026, 12, 31),
+            target_completion_date=date(2026, 12, 31),
+            booth_ids=[booths[37].id],
+            field_worker_ids=[worker.id],
+        ),
+    )
+    transition_phase_status(
+        db_session,
+        actor_user_id=admin.id,
+        phase_id=phase.id,
+        target_status="active",
+    )
+
+    extended = update_phase_schedule(
+        db_session,
+        actor_user_id=admin.id,
+        phase_id=phase.id,
+        planned_start_date=date(2026, 12, 31),
+        target_completion_date=date(2027, 1, 3),
+        reason="Booth 37 needs extra days",
+    )
+    assert extended.planned_start_date == date(2026, 12, 31)
+    assert extended.target_completion_date == date(2027, 1, 3)
+
+    with pytest.raises(AppError) as exc_range:
+        update_phase_schedule(
+            db_session,
+            actor_user_id=admin.id,
+            phase_id=phase.id,
+            planned_start_date=date(2027, 1, 5),
+            target_completion_date=date(2027, 1, 2),
+        )
+    assert exc_range.value.code == "INVALID_DATE_RANGE"
+
+    transition_phase_status(
+        db_session,
+        actor_user_id=admin.id,
+        phase_id=phase.id,
+        target_status="completed",
+    )
+    with pytest.raises(AppError) as exc_locked:
+        update_phase_schedule(
+            db_session,
+            actor_user_id=admin.id,
+            phase_id=phase.id,
+            planned_start_date=date(2026, 12, 31),
+            target_completion_date=date(2027, 1, 10),
         )
     assert exc_locked.value.code == "PHASE_LOCKED"
 

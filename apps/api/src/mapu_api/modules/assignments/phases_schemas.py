@@ -31,6 +31,12 @@ class SurveyPhaseActionRequest(BaseModel):
     reason: str | None = Field(default=None, max_length=500)
 
 
+class SurveyPhaseScheduleUpdateRequest(BaseModel):
+    planned_start_date: date | None = None
+    target_completion_date: date | None = None
+    reason: str | None = Field(default=None, max_length=500)
+
+
 class PhaseBoothProgressOut(BaseModel):
     booth_id: UUID
     booth_code: str
