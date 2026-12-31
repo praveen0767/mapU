@@ -217,7 +217,7 @@ def test_household_propagation_father_mother_son_and_isolation(
     for ser in (father.serial_number, mother.serial_number, son.serial_number):
         assert by_id[ser].colour_grade == "green"
         assert by_id[ser].first_priority == "Water supply"
-        assert by_id[ser].issue_reported == "Road damage"
+        assert by_id[ser].issue_reported == "Road damage; Drainage"
     assert by_id[father.serial_number].is_propagated is False
     assert by_id[mother.serial_number].is_propagated is True
     assert by_id[son.serial_number].is_propagated is True
@@ -473,3 +473,69 @@ def test_shared_booth_issues_and_follow_up_priority_fallback_in_excel(
     assert ws.cell(row=2, column=5).value == "Yellow"
     assert ws.cell(row=2, column=6).value == "Urgent"
     assert ws.cell(row=2, column=7).value == "Water Supply | Low pressure in morning"
+
+
+def test_automatic_house_number_propagation_without_manual_links(
+    db_session: Session, seed_family_fixture
+):
+    booth_37, _booth_38, _booth_99, surveyor, electors_37, _e38, _e99 = seed_family_fixture(
+        elector_count=6
+    )
+    sv = db_session.query(SurveyVersion).filter(SurveyVersion.status == "published").first()
+    fp_q = _ensure_first_priority_question(db_session, sv.id)
+
+    # 4 family members sharing house_no "88A" in booth_37, with NO manual ElectorRelationshipVerification
+    dad, mom, son, daughter = electors_37[0], electors_37[1], electors_37[2], electors_37[3]
+    for m in (dad, mom, son, daughter):
+        m.house_no = "88A"
+    electors_37[4].house_no = "89B"
+    electors_37[5].house_no = "90C"
+    db_session.flush()
+
+    started = start_family_interview(
+        db_session,
+        field_worker_id=surveyor.id,
+        authorized_booths={booth_37.id},
+        primary_elector_id=dad.id,
+        consent_granted=True,
+    )
+    save_family_members_and_survey(
+        db_session,
+        visit_id=started.visit_id,
+        field_worker_id=surveyor.id,
+        authorized_booths={booth_37.id},
+        payload=FamilyMembersSaveRequest(
+            version_lock=started.version_lock,
+            members=[
+                FamilyMemberIn(
+                    elector_id=dad.id,
+                    is_primary=True,
+                    consent_granted=True,
+                    colour_grade="green",
+                    personal_issue="Power cuts",
+                )
+            ],
+            answers=[
+                FamilyAnswerIn(
+                    question_id=fp_q.id,
+                    elector_id=None,
+                    text_value="Electricity",
+                )
+            ],
+            submit=True,
+        ),
+    )
+
+    report = query_family_survey_report(
+        db_session,
+        authorized_booth_ids={booth_37.id},
+        booth_id=booth_37.id,
+        status="submitted",
+    )
+    assert report.total_families == 1
+    assert report.total_rows == 4
+    assert report.data_quality.total_household_propagated_rows == 3
+    assert [r.house_no for r in report.rows] == ["88A", "88A", "88A", "88A"]
+    assert all(r.colour_grade == "green" for r in report.rows)
+    assert all(r.first_priority == "Electricity" for r in report.rows)
+    assert all(r.issue_reported == "Power cuts" for r in report.rows)

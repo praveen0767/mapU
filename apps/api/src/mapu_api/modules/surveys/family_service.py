@@ -1690,6 +1690,145 @@ def query_family_survey_report(
                         )
                         propagated_rows[cand_be.id] = (prop_row, prop_audit)
 
+    # Step 2: Automatic House-Number Propagation within the same (booth_id, house_no)
+    if direct_by_elector:
+        ordered_house_sources = sorted(
+            direct_by_elector.items(),
+            key=lambda item: item[1][0],
+            reverse=True,
+        )
+        source_booth_ids: set[UUID] = set()
+        source_norm_houses: set[str] = set()
+        for _src_id, (_src_ts, src_row, _src_audit) in ordered_house_sources:
+            nh = _exact_house_key(src_row.house_no)
+            if nh and (src_row.member_booth_id, nh) not in ambiguous_houses:
+                source_booth_ids.add(src_row.member_booth_id)
+                source_norm_houses.add(nh)
+
+        if source_booth_ids and source_norm_houses:
+            house_elector_rows = db.execute(
+                select(BoothElector, Booth)
+                .join(Booth, Booth.id == BoothElector.booth_id)
+                .where(
+                    BoothElector.booth_id.in_(source_booth_ids),
+                    BoothElector.booth_id.in_(authorized_booth_ids),
+                    BoothElector.house_no.is_not(None),
+                    BoothElector.house_no != "",
+                )
+            ).all()
+
+            by_booth_house: dict[tuple[UUID, str], list[tuple[BoothElector, Booth]]] = {}
+            house_cand_ids: set[UUID] = set()
+            for h_be, h_booth in house_elector_rows:
+                h_norm = _exact_house_key(h_be.house_no)
+                if (
+                    h_norm in source_norm_houses
+                    and h_be.id not in interviewed_ids
+                    and h_be.id not in propagated_rows
+                ):
+                    by_booth_house.setdefault((h_booth.id, h_norm), []).append((h_be, h_booth))
+                    house_cand_ids.add(h_be.id)
+
+            house_excluded: set[UUID] = set()
+            if house_cand_ids:
+                house_excluded |= set(
+                    db.scalars(
+                        select(VisitElector.elector_id).where(
+                            VisitElector.elector_id.in_(house_cand_ids),
+                            VisitElector.consent_granted.is_(False),
+                        )
+                    )
+                )
+                house_excluded |= set(
+                    db.scalars(
+                        select(Assignment.elector_id)
+                        .join(ConsentDisposition, ConsentDisposition.assignment_id == Assignment.id)
+                        .where(
+                            Assignment.elector_id.in_(house_cand_ids),
+                            ConsentDisposition.outcome == "declined",
+                        )
+                    )
+                )
+
+            for src_id, (_src_ts, src_row, _src_audit) in ordered_house_sources:
+                src_norm_house = _exact_house_key(src_row.house_no)
+                if (
+                    not src_norm_house
+                    or (src_row.member_booth_id, src_norm_house) in ambiguous_houses
+                ):
+                    continue
+                for cand_be, cand_booth in by_booth_house.get(
+                    (src_row.member_booth_id, src_norm_house), []
+                ):
+                    if (
+                        cand_be.id in interviewed_ids
+                        or cand_be.id in propagated_rows
+                        or cand_be.id in house_excluded
+                    ):
+                        continue
+                    v_name = format_voter_name(cand_be.full_name) or cand_be.full_name
+                    rel_lbl = cand_be.relative_type or "Same House"
+                    prop_row = FamilySurveyReportRowOut(
+                        visit_id=src_row.visit_id,
+                        booth_id=src_row.booth_id,
+                        booth_code=src_row.booth_code,
+                        booth_short=src_row.booth_short,
+                        member_booth_id=cand_booth.id,
+                        member_booth_code=cand_booth.code,
+                        surveyor_id=src_row.surveyor_id,
+                        surveyor_name=src_row.surveyor_name,
+                        survey_date_ist=src_row.survey_date_ist,
+                        submission_status=src_row.submission_status,
+                        primary_voter_name=src_row.primary_voter_name,
+                        voter_name=v_name,
+                        house_no=cand_be.house_no,
+                        relative_name=(
+                            format_voter_name(cand_be.relative_name)
+                            if cand_be.relative_name
+                            else None
+                        ),
+                        relative_type=cand_be.relative_type,
+                        serial_number=cand_be.serial_number,
+                        family_connection=rel_lbl,
+                        colour_grade=src_row.colour_grade,
+                        first_priority=src_row.first_priority,
+                        issue_reported=src_row.issue_reported,
+                        follow_up_priority=src_row.follow_up_priority,
+                        personal_issue_category=src_row.personal_issue_category,
+                        personal_issue=src_row.personal_issue,
+                        response_status=src_row.response_status,
+                        remarks=src_row.remarks,
+                        questionnaire_answers=src_row.questionnaire_answers,
+                        shared_booth_issues=src_row.shared_booth_issues,
+                        family_feedback=src_row.family_feedback,
+                        consent_status="household_propagated",
+                        is_propagated=True,
+                        response_source="Propagated Household Response (House No.)",
+                        source_visit_id=src_row.source_visit_id,
+                        interviewed_voter_id=src_id,
+                        interviewed_voter_name=src_row.voter_name,
+                        interviewed_voter_serial=src_row.serial_number,
+                        household_reference_id=src_row.household_reference_id,
+                        mapping_verification_status="house_no_auto",
+                    )
+                    prop_audit = HouseholdAuditRowOut(
+                        booth_code=cand_booth.code,
+                        house_no=cand_be.house_no,
+                        household_reference_id=src_row.household_reference_id,
+                        voter_name=v_name,
+                        serial_number=cand_be.serial_number,
+                        relationship=rel_lbl,
+                        interviewed_member=f"{src_row.voter_name} (#{src_row.serial_number})",
+                        source_visit_id=src_row.source_visit_id,
+                        response_source="Propagated Household Response (House No.)",
+                        propagation_status="Propagated",
+                        mapping_verification_status="house_no_auto",
+                        exported_member_id=cand_be.id,
+                        interviewed_voter_id=src_id,
+                        interviewed_voter_serial=src_row.serial_number,
+                    )
+                    propagated_rows[cand_be.id] = (prop_row, prop_audit)
+
     all_rows: list[FamilySurveyReportRowOut] = [
         *[item[1] for item in direct_by_elector.values()],
         *[item[0] for item in propagated_rows.values()],
