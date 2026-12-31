@@ -1066,6 +1066,7 @@ def _extract_issue_text(
     personal_issue: str | None,
     personal_issue_category: str | None,
     q_issues: list[str],
+    shared_issues: str | None = None,
 ) -> str | None:
     parts: list[str] = []
     if personal_issue_category and personal_issue_category.strip():
@@ -1075,7 +1076,22 @@ def _extract_issue_text(
     for qi in q_issues:
         if qi and qi.strip() and qi.strip() not in parts:
             parts.append(qi.strip())
+    if shared_issues and shared_issues.strip() and shared_issues.strip() not in parts:
+        parts.append(shared_issues.strip())
     return "; ".join(parts) if parts else None
+
+
+def _extract_first_priority_text(
+    q_first_priority: str | None,
+    follow_up_priority: str | None,
+) -> str | None:
+    if q_first_priority and q_first_priority.strip():
+        return q_first_priority.strip()
+    if follow_up_priority and follow_up_priority.strip():
+        cleaned = follow_up_priority.strip()
+        if cleaned.casefold() != "not specified":
+            return cleaned
+    return None
 
 
 def _count_consent_excluded(
@@ -1372,14 +1388,18 @@ def query_family_survey_report(
     ] = {}
     visit_household_response: dict[UUID, tuple[ColourGrade, str | None, str | None]] = {}
     for ve, visit, _assignment, _p_booth, _m_booth, be, _user, _consent in raw_rows:
-        fp = first_priority_by_key.get((visit.id, be.id)) or first_priority_by_key.get(
-            (visit.id, None)
+        fp = _extract_first_priority_text(
+            first_priority_by_key.get((visit.id, be.id))
+            or first_priority_by_key.get((visit.id, None)),
+            ve.follow_up_priority,
         )
+        shared_issues_val = _format_shared_issues_text(visit.shared_booth_issues_json) or None
         iss = _extract_issue_text(
             personal_issue=ve.personal_issue,
             personal_issue_category=ve.personal_issue_category,
             q_issues=issue_q_by_key.get((visit.id, be.id), [])
             + issue_q_by_key.get((visit.id, None), []),
+            shared_issues=shared_issues_val,
         )
         if visit.id not in visit_household_response or ve.is_primary:
             visit_household_response[visit.id] = (
@@ -1417,8 +1437,11 @@ def query_family_survey_report(
             else hh_colour
         )
         row_fp = (
-            first_priority_by_key.get((visit.id, be.id))
-            or first_priority_by_key.get((visit.id, None))
+            _extract_first_priority_text(
+                first_priority_by_key.get((visit.id, be.id))
+                or first_priority_by_key.get((visit.id, None)),
+                ve.follow_up_priority,
+            )
             or hh_fp
         )
         row_iss = (
@@ -1427,6 +1450,7 @@ def query_family_survey_report(
                 personal_issue_category=ve.personal_issue_category,
                 q_issues=issue_q_by_key.get((visit.id, be.id), [])
                 + issue_q_by_key.get((visit.id, None), []),
+                shared_issues=shared_issues_text,
             )
             or hh_iss
         )
@@ -1736,8 +1760,8 @@ def build_family_surveys_excel(report: FamilySurveyReportOut) -> bytes:
     ws.freeze_panes = "A2"
 
     headers = [
-        "Booth Number",
         "Serial Number",
+        "Booth Number",
         "House Number",
         "Voter Name",
         "Colour",
@@ -1754,8 +1778,8 @@ def build_family_surveys_excel(report: FamilySurveyReportOut) -> bytes:
     for row in report.rows:
         ws.append(
             [
-                safe_excel_cell(row.member_booth_code),
                 int(row.serial_number),
+                safe_excel_cell(row.member_booth_code),
                 safe_excel_cell(row.house_no or "Not Recorded"),
                 safe_excel_cell(row.voter_name),
                 safe_excel_cell(_format_colour_label(row.colour_grade)),
@@ -1783,7 +1807,7 @@ def build_family_surveys_excel(report: FamilySurveyReportOut) -> bytes:
         )
         ws.add_table(tbl)
 
-    for col_idx, width in {1: 16, 2: 14, 3: 16, 4: 26, 5: 14, 6: 28, 7: 36}.items():
+    for col_idx, width in {1: 14, 2: 16, 3: 16, 4: 26, 5: 14, 6: 28, 7: 36}.items():
         ws.column_dimensions[get_column_letter(col_idx)].width = width
 
     ws_audit = wb.create_sheet(title="Household Mapping Audit")

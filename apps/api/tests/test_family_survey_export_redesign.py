@@ -29,8 +29,8 @@ from mapu_api.modules.surveys.family_service import (
 from mapu_api.modules.surveys.models import ElectorRelationshipVerification
 
 EXPECTED_DAILY_HEADERS = [
-    "Booth Number",
     "Serial Number",
+    "Booth Number",
     "House Number",
     "Voter Name",
     "Colour",
@@ -409,3 +409,67 @@ def test_consent_excluded_counts_scope_and_fully_consented_zero(
     xlsx = build_family_surveys_excel(r37)
     assert b"Private issue 1" not in xlsx
     assert b"Private issue 2" not in xlsx
+
+
+def test_shared_booth_issues_and_follow_up_priority_fallback_in_excel(
+    db_session: Session, seed_family_fixture
+):
+    booth_37, booth_38, _booth_99, surveyor, electors_37, _e38, _e99 = seed_family_fixture(
+        elector_count=4
+    )
+    primary = electors_37[0]
+    primary.house_no = "45B"
+    db_session.flush()
+
+    started = start_family_interview(
+        db_session,
+        field_worker_id=surveyor.id,
+        authorized_booths={booth_37.id, booth_38.id},
+        primary_elector_id=primary.id,
+        consent_granted=True,
+    )
+    save_family_members_and_survey(
+        db_session,
+        visit_id=started.visit_id,
+        field_worker_id=surveyor.id,
+        authorized_booths={booth_37.id, booth_38.id},
+        payload=FamilyMembersSaveRequest(
+            version_lock=started.version_lock,
+            members=[
+                FamilyMemberIn(
+                    elector_id=primary.id,
+                    is_primary=True,
+                    consent_granted=True,
+                    colour_grade="yellow",
+                    follow_up_priority="Urgent",
+                )
+            ],
+            shared_booth_issues=SharedBoothIssuesIn(
+                categories=["Water Supply"],
+                notes="Low pressure in morning",
+            ),
+            submit=True,
+        ),
+    )
+
+    report = query_family_survey_report(
+        db_session,
+        authorized_booth_ids={booth_37.id},
+        booth_id=booth_37.id,
+        status="submitted",
+    )
+    assert report.total_rows == 1
+    row = report.rows[0]
+    assert row.first_priority == "Urgent"
+    assert row.issue_reported == "Water Supply | Low pressure in morning"
+
+    xlsx = build_family_surveys_excel(report)
+    wb = load_workbook(BytesIO(xlsx))
+    ws = wb["Daily Family Survey"]
+    assert [ws.cell(row=1, column=i).value for i in range(1, 8)] == EXPECTED_DAILY_HEADERS
+    assert ws.cell(row=2, column=1).value == primary.serial_number
+    assert ws.cell(row=2, column=2).value == booth_37.code
+    assert ws.cell(row=2, column=3).value == "45B"
+    assert ws.cell(row=2, column=5).value == "Yellow"
+    assert ws.cell(row=2, column=6).value == "Urgent"
+    assert ws.cell(row=2, column=7).value == "Water Supply | Low pressure in morning"

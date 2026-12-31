@@ -406,8 +406,8 @@ def test_family_survey_10_members_cross_booth_export(db_session: Session):
     assert ws.max_row == 11  # 1 header + 10 member rows
     assert ws.max_column == 7
     assert [ws.cell(row=1, column=i).value for i in range(1, 8)] == [
-        "Booth Number",
         "Serial Number",
+        "Booth Number",
         "House Number",
         "Voter Name",
         "Colour",
